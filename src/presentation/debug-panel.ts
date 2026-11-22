@@ -1,12 +1,15 @@
 import GUI from 'lil-gui';
 import { FIGHTER_MODES, WEAPON_ORDER } from '../core';
 import type { DummyMode, ViewConfig, World } from '../core';
+import type { QuantumRippleRuntimeConfig } from './quantum-ripple';
 
 export type DebugState = {
   timeScale: number;
   paused: boolean;
   showColliders: boolean;
   showGrid: boolean;
+  /** v9s.x：地面命中落点点阵（攻击时真实刀刃碰到的点变红渐隐） */
+  showHitDotGrid: boolean;
   /** v9s.15：测试工位地面盘 / 浮动标牌 */
   showLab: boolean;
   showLabLabels: boolean;
@@ -16,6 +19,8 @@ export type DebugPanel = {
   gui: GUI;
   /** 武器被按钮 / 键盘切换后，刷新下拉框显示（lil-gui 不会自动同步外部赋值） */
   refreshWeapon(): void;
+  /** v9s.268：AO 开关被面板以外的入口（快捷键 / harness）改过后，刷新显示 */
+  refreshAo(): void;
 };
 
 export type DebugActions = {
@@ -25,8 +30,24 @@ export type DebugActions = {
   resetZoom(): void;
   onToggleColliders(v: boolean): void;
   onToggleGrid(v: boolean): void;
+  onToggleHitDotGrid(v: boolean): void;
   onToggleLab(v: boolean): void;
   onToggleLabLabels(v: boolean): void;
+  /**
+   * v9s.268 · 屏幕空间 AO 的运行时开关。
+   *
+   * 状态源只有一个：`SceneView.setAoEnabled()` / `aoEnabled()`（即后处理管线里的
+   * `runtimeOn`）。这里不另存布尔 —— 否则 URL 决策、面板开关、harness 三个入口
+   * 会各持一份「以为开着」的副本。
+   */
+  getAo(): boolean;
+  setAo(on: boolean): void;
+  /** 一行读数：开/关 + 决策原因 + AO 分辨率 + 档位 + 上一帧耗时 */
+  aoInfo(): string;
+  /** 进入 AO 白盒试验场：地块已装配就传送，未装配就带 `?aoLab=1` 重载 */
+  openAoLab(): void;
+  /** 当前页面是否已经装配了 AO 试验场地块（决定按钮文案） */
+  inAoLab(): boolean;
   /** v9s.38：把全部持械陪练切到同一个行为（调试混战强度时不用一个个点） */
   setFighterMode(mode: DummyMode): void;
 };
@@ -40,7 +61,7 @@ export type DebugActions = {
  *
  * 本轮清掉的废弃项：
  *  - 「旧斩击弧 开（已被刀光替代）」`projectiles.slashEnabled` —— v9s.22 起刀光（weapon-trail）
- *    才是主要打击反馈，这个开关只剩 A/B 考古价值，留着只会让人误以为它影响手感；
+ *    才是主要打击反馈；v9s.x 这套 v6a 遗留的半环特效（含主角斩击弧与假人攻击弧）已整套移除；
  *  - 标题里的版本号（v9s.18 / v9s.22 / v9s）—— 版本号写在 `package.json` / README 顶部，面板标题只写功能；
  *  - 「测试限制: 玩家不被击退」的**反向**命名 —— 玩家受击击退已默认打开（v9s.38），
  *    面板改成正向开关「玩家受击击退」，内部仍映射到 `hits.noDamageToPlayer`。
@@ -52,6 +73,8 @@ export function createDebugPanel(
   view: ViewConfig,
   state: DebugState,
   actions: DebugActions,
+  /** v9s.x：量子破碎的**实时**参数对象 + 预设切换（layer 内部那一份），不传就不建这一组 */
+  quantum: { config: QuantumRippleRuntimeConfig; applyPreset(name: 'subtle' | 'bold'): void } | null = null,
 ): DebugPanel {
   const container = document.getElementById('debug-panel');
   const gui = container
@@ -74,8 +97,35 @@ export function createDebugPanel(
   sim.add({ reset: actions.reset }, 'reset').name('复位全部');
   sim.add(state, 'showColliders').name('碰撞盒线框').onChange(actions.onToggleColliders);
   sim.add(state, 'showGrid').name('地面网格').onChange(actions.onToggleGrid);
+  sim.add(state, 'showHitDotGrid').name('命中落点点阵').onChange(actions.onToggleHitDotGrid);
   sim.add(state, 'showLab').name('工位地面盘').onChange(actions.onToggleLab);
   sim.add(state, 'showLabLabels').name('工位标牌').onChange(actions.onToggleLabLabels);
+  // v9s.268：屏幕空间 AO 开关。默认关（主场景深色材质收益低），点开才建 GL 资源，
+  // 关掉立即可逆；旁边一行只读读数让「开了但没生效」和「开了很卡」一眼分得清。
+  const aoProxy = {
+    get enabled(): boolean { return actions.getAo(); },
+    set enabled(v: boolean) { actions.setAo(v); },
+  };
+  // `.listen()`：状态源在 SceneView，harness / 快捷键改了也要让勾选框跟上。
+  // 每帧只是读一次 getter + 比对 checked，和下面读数行走的是同一条 lil-gui 循环。
+  const aoCtrl = sim.add(aoProxy, 'enabled').name('屏幕空间 AO').listen();
+  // 读数行 `.listen()` 会每帧读一次 getter；这里做 500ms 节流，避免为一个
+  // 展示字符串每帧拼一次、白给 GC 制造垃圾。状态变化本身是秒级的，够了。
+  let aoInfoCache = '';
+  let aoInfoAt = 0;
+  const aoReadout = {
+    get state(): string {
+      const now = performance.now();
+      if (now - aoInfoAt < 500) return aoInfoCache;
+      aoInfoAt = now;
+      aoInfoCache = actions.aoInfo();
+      return aoInfoCache;
+    },
+  };
+  sim.add(aoReadout, 'state').name('└ AO 读数').disable().listen();
+  // 主场景默认关 AO，试验场才是它真正的舞台：一键过去（已装配就传送，否则带参重载）
+  sim.add({ open: actions.openAoLab }, 'open')
+    .name(actions.inAoLab() ? 'AO 试验场（已在此 · 重置视角）' : '进入 AO 试验场');
   const mods = sub(sim, '模块开关');
   mods.add(world.modules, 'movement').name('movement');
   mods.add(world.modules, 'combat').name('combat');
@@ -161,43 +211,111 @@ export function createDebugPanel(
   gaitF.add(view.gait, 'knockGaitScale', 0, 1.5, 0.05).name('击退步态驱动 (0=旧)');
   // 0 = 旧行为（换向那一帧整条腿镜像，会「抽一下」）；0.16 ≈ 换向时腿先并一下再迈出
   gaitF.add(view.gait, 'dirFlipSec', 0, 0.4, 0.01).name('换向融合时长 (s)');
+  // 0 = 目标符号立刻生效（纯倒走会 0.73s 才翻过来）；0.1 让「转过去的 V 形」不被采纳
+  gaitF.add(view.gait, 'dirSignDebounce', 0, 0.3, 0.01).name('换向符号去抖 (s)');
   gaitF.add(view.gait, 'hipYawTrackRateDeg', 0, 600, 10).name('下盘目标转速上限 (°/s)');
   // v9s.45：后退相位单独一档 —— 那个 −48° 只在「真的在倒退走」时才该长出来
   gaitF.add(view.gait, 'hipYawBackRateDeg', 0, 600, 10).name('└ 后退相位上限 (°/s)');
 
-  // 停步收相 + 停步惯性放在同一组：调「停下来那一下」时两块要一起看
-  const stopF = sub(gaitRoot, '停步 / 收相 / 惯性');
-  stopF.add(view.gait, 'stopBlendSec', 0, 0.8, 0.02).name('停步收相时长 (s)');
-  stopF.add(view.gait, 'stopEnterRatio', 0.01, 0.4, 0.01).name('进入收相速度比');
-  stopF.add(view.gait, 'stopExitRatio', 0.05, 0.8, 0.01).name('退出收相速度比');
-  stopF.add(view.gait, 'stopStepPitch', 0, 0.8, 0.02).name('前脚踩出 (rad)');
-  stopF.add(view.gait, 'stopTrailPitch', 0, 0.5, 0.02).name('跟随腿后蹬 (rad)');
-  stopF.add(view.gait, 'stopStepKnee', 0, 0.5, 0.02).name('前脚抬膝 (rad)');
-  stopF.add(view.gait, 'stopBodyShift', 0, 0.25, 0.005).name('身体惯性前移 (m)');
-  stopF.add(view.gait, 'stopChestPitch', 0, 0.4, 0.01).name('上身惯性前倾 (rad)');
-  stopF.add(view.gait, 'stopBodyDip', 0, 0.2, 0.005).name('骨盆跟随下沉 (m)');
-  stopF.add(view.gait, 'stopPeakRatio', 0.05, 0.95, 0.02).name('惯性峰值位置');
+  // 停步只剩「门控 + 时钟」：v0.9.310 起相位由 Core 冻结、起步时硬重置，
+  // 收相扫掠与停步惯性都已删除。这几个滑块留着是为了还能量到门控窗口。
+  const stopF = sub(gaitRoot, '停步');
+  // v0.9.308 · 停步接管总闸：一个勾选框同时关掉 Core 的相位扫掠与表现层的收相 /
+  // 惯性 / 斜跨待机。诊断「停步时腿晃」用 —— 关掉后停步 = 冻结最后一步的姿态，
+  // 腿若还晃，就不是停步这一段造成的。与 `?stop=0` 等价（外链可直接携带）。
+  const stopTgl = { on: view.gait.stopEnabled !== false };
+  stopF.add(stopTgl, 'on').name('停步接管（关 = 诊断屏蔽）').onChange((v: boolean) => {
+    view.gait.stopEnabled = v;
+    cfg.gaitStandEnabled = v;
+  });
+  stopF.add(view.gait, 'stopBlendSec', 0, 0.8, 0.02).name('停步时钟 (s)');
+  stopF.add(view.gait, 'stopEnterRatio', 0.01, 0.4, 0.01).name('进入停步速度比');
+  stopF.add(view.gait, 'stopExitRatio', 0.05, 0.8, 0.01).name('退出停步速度比');
+  // 停步惯性 / 收相那 7 个滑块（踩出 / 后蹬 / 抬膝 / 前移 / 前倾 / 下沉 / 峰值）
+  // 已随特性一起删除 —— 留着会让人以为还能调。
   stopF.add(view.gait, 'chestYawScale', 0, 1.5, 0.05).name('胸随下盘偏转比例');
   stopF.add(view.gait, 'chestYawMaxDeg', 0, 90, 1).name('胸偏转上限 (度)');
 
   const ikF = sub(gaitRoot, '足部 IK');
   const ik = view.ik;
   ikF.add(ik, 'enabled').name('启用 IK 足部锚定 (关=旧 FK)');
+  // v0.9.375：水平位置补偿总闸。关 = 只锁脚朝向 + 只做落地（会滑步、不拉腿）。
+  // 用临时对象而不是直接 `add(ik, 'positionLock')`：配置里漏写这个键时，lil-gui
+  // 对 `undefined` 会直接抛错，而面板构造在启动路径上（v0.9.373 的白屏事故）。
+  const posTgl = { on: ik.positionLock !== false };
+  ikF.add(posTgl, 'on').name('水平位置补偿 (关=滑步, 不拉腿)').onChange((v: boolean) => {
+    ik.positionLock = v;
+  });
+  // v0.9.373：解算器自己给支撑腿屈膝。0 = 旧 FK（支撑腿全直，腿形全靠上面那颗 IK），
+  // 拖到 0.4 再关掉 IK，就是「没有 IK 时腿还有形状」的样子。
+  //
+  // v0.9.374 · **兜底必须先于 `add`**：lil-gui 的 `add(obj, prop)` 在 `obj[prop]`
+  // 是 `undefined` 时直接抛 `gui.add failed`，而面板构造在 app 启动路径上 ——
+  // 一个「类型里可选、config 里漏写」的键就能让整个页面白屏。v0.9.373 的
+  // `supportKnee` 正是这么崩的，而且只在生产构建里复现：`tsc` 不看运行时对象，
+  // 单测不构造 DOM，`docs:check` 也不读 config 的键。诊断面板读到的每个数值键
+  // 都应该是「配置里有值」或「这里补一个默认」。
+  const gaitCfg = view.gait as unknown as Record<string, unknown>;
+  if (!Number.isFinite(gaitCfg.supportKnee)) gaitCfg.supportKnee = 0;
+  ikF.add(gaitCfg, 'supportKnee', 0, 0.9, 0.01).name('支撑相屈膝 (0=旧FK)');
   ikF.add(ik, 'weight', 0, 1, 0.01).name('钉地权重');
   ikF.add(ik, 'attackScale', 0, 1, 0.01).name('攻击时权重倍率');
   ikF.add(ik, 'maxCorrectionDeg', 5, 120, 1).name('单帧最大修正 (°)');
+  // v9s.x：够不着时把骨盆沉下去（0 = 关，逐位等于旧行为）。拖到 0.05 就是「最多沉 5cm」，
+  // 下一次 update 立刻生效 —— 不用改配置重开（`applyFootIK` 每帧读的就是这个对象）。
+  const dropCtrl = ikF.add(ik, 'pelvisDropM', 0, 0.12, 0.005).name('骨盆下沉上限 (0=关)');
+  // 一键 A/B：0 ↔ 5cm 来回切，点着看起步 / 停步 / 横移三处的差别。
+  let dropOn = false;
+  ikF.add({
+    flip: () => {
+      dropOn = !dropOn;
+      ik.pelvisDropM = dropOn ? 0.05 : 0;
+      dropCtrl.updateDisplay();
+    },
+  }, 'flip').name('A/B：骨盆下沉 0 ↔ 5cm');
 
   const leanF = sub(gaitRoot, '惯性倾斜 / 盆骨');
   const ln = view.lean;
   leanF.add(ln, 'accelGain', 0, 0.1, 0.002).name('前后加速度增益');
-  leanF.add(ln, 'turnGain', 0, 0.2, 0.005).name('绕圈侧倾增益');
+  leanF.add(ln, 'sideAccelGain', 0, 0.2, 0.005).name('侧倾增益 (rad/m·s⁻²)');
+  leanF.add(ln, 'speedSideScale', 0, 1, 0.05).name('速度体态侧向份额');
   leanF.add(ln, 'maxForwardDeg', 0, 30, 1).name('前后最大倾角 (°)');
   leanF.add(ln, 'maxSideDeg', 0, 30, 1).name('侧向最大倾角 (°)');
   leanF.add(ln, 'smoothing', 1, 30, 1).name('倾斜平滑速率');
   leanF.add(ln, 'pelvisTiltGain', 0, 1, 0.01).name('盆骨倾角比例');
-  leanF.add(ln, 'pelvisShift', 0, 0.1, 0.002).name('盆骨重心平移 (m/rad)');
-  leanF.add(ln, 'moveCrouch', 0, 0.15, 0.002).name('移动下沉 (m)');
+  // v0.9.381 · 侧倾的「稳态 / 波动」分解。smoothing 是分离速率（τ = 1/它），
+  // max 是「敢兑现多少」—— 两者分开是因为兑现的代价落在腿上（超伸 / 直腿）。
+  if (typeof ln.sideCohesionSmoothing !== 'number') ln.sideCohesionSmoothing = 2.9;
+  if (typeof ln.sideCohesionMax !== 'number') ln.sideCohesionMax = 0.5;
+  leanF.add(ln, 'sideCohesionSmoothing', 0, 10, 0.1).name('共线分离速率 (1/s)');
+  leanF.add(ln, 'sideCohesionMax', 0, 1, 0.05).name('共线上限 (0=腰上折 1=一根杆)');
+  // v0.9.380 · 支点几何。存在时**覆盖** `pelvisShift`（位移由 `legLen·sinθ·pivot` 算），
+  // 所以名字里写清「0 = 髋 / 1 = 脚底」，并把它排在 shift 之前 —— 读到「不生效」的人
+  // 往上一行就能看到原因。
+  //
+  // 兜底是必须的：`pelvisPivot` 是 `?` 可选，而 `gui.add` 对 undefined 直接 throw，
+  // 面板构造又在启动路径上（v0.9.373 白屏就是这么来的）。
+  if (typeof ln.pelvisPivot !== 'number') ln.pelvisPivot = 0.13;
+  leanF.add(ln, 'pelvisPivot', 0, 1, 0.01).name('倾斜支点 (0=髋 1=脚底)');
+  leanF.add(ln, 'pelvisShift', 0, 0.1, 0.002).name('盆骨重心平移 (m/rad，被支点覆盖)');
+  // 面板用厘米、配置存米：6.5 比 0.065 好判断，但换算只在这一个 UI 边界上做。
+  // 配置里绝不出现厘米 —— 每多一层 100 倍换算，就多一次「漏乘」的机会。
+  const crouchCm = { v: ln.moveCrouchM * 100 };
+  leanF.add(crouchCm, 'v', 0, 15, 0.2).name('移动下沉 (cm)')
+    .onChange((v: number) => { ln.moveCrouchM = v / 100; });
+  leanF.add(ln, 'moveCrouchDeadzone', 0, 1, 0.02).name('下沉死区 (m/s)');
+  leanF.add(ln, 'moveCrouchRefSpeed', 0.4, 4, 0.1).name('下沉满额速度 (m/s)');
   leanF.add(ln, 'crouchSmoothing', 1, 30, 1).name('下沉平滑速率');
+  // v0.9.385：速度前倾自己的时间常数（缺省 = 沿用下沉那份）。调小 → 停步时前倾松得更缓。
+  const postureRate = { v: typeof ln.speedPostureSmoothing === 'number' ? ln.speedPostureSmoothing : ln.crouchSmoothing };
+  leanF.add(postureRate, 'v', 1, 30, 0.5).name('速度前倾平滑速率')
+    .onChange((v: number) => { ln.speedPostureSmoothing = v; });
+  // v9s.x：体态随速度（0 = 逐帧回到旧行为，可精确 A/B）
+  // v9s.92：驱动量改为带符号前向速度比 —— 前进前倾 / 后退回仰 / 侧移不倾。
+  leanF.add(ln, 'speedPitchDeg', 0, 30, 0.5).name('速度前倾 (°)');
+  leanF.add(ln, 'speedPitchDeadzone', 0, 0.9, 0.01).name('速度前倾死区');
+  leanF.add(ln, 'speedPitchRef', 1, 2.5, 0.05).name('满速参考比');
+  leanF.add(ln, 'speedPitchBackScale', 0, 1, 0.05).name('后退回仰系数');
 
   // 朝向 / 注视 / 原地转身：三者都在改「身体和头看哪」，合成一组
   const or = cfg.orientation;
@@ -249,11 +367,30 @@ export function createDebugPanel(
   fight.add(cb, 'attackMoveScale', 0, 1, 0.01).name('攻击时移动比例');
   fight.add(cb, 'lungeMoveScale', 0, 0.4, 0.01).name('跨步时移动比例');
   fight.add(cb, 'lungeCurve', 0.2, 4, 0.1).name('跨步曲线指数 (大=更冲)');
+  fight.add(cb, 'lungeEase', 1, 3, 0.05).name('跨步起手缓入 (1=关闭)');
   fight.add(cb, 'lungeMaxSpeed', 4, 30, 0.5).name('跨步速度上限 (m/s)');
   fight.add(cb, 'settleMoveScale', 0, 1, 0.01).name('段间停顿移动比例');
   fight.add(cb, 'cancelWindow', 0, 1, 0.01).name('取消窗口 (s)');
   fight.add(cb, 'minLungeScale', 0, 2, 0.05).name('有目标前冲最小比例');
   fight.add(cb, 'autoCombo').name('按住自动连击');
+  // v9s.95：身体合批（一个 SkinnedMesh 顶掉几十个 drawcall）。关掉用于 A/B：
+  // 逐帧姿态完全一致，只有 drawcall / 网格数不同。
+  fight.add(view.animation, 'skinMerge').name('身体合批 (重建后生效)');
+  // v9s.93：接敌 / 收放武器（关掉 = 武器永远在手上，与 v9s.89 逐帧一致）
+  fight.add(cb, 'readiness').name('接敌判定 (关=武器常在手上)');
+  fight.add(cb, 'drawSec', 0, 0.8, 0.02).name('取出时长 (s)');
+  fight.add(cb, 'readyHoldSec', 0, 12, 0.5).name('出手后保持接敌 (s)');
+  const sh = view.animation.sheathe;
+  if (sh) {
+    fight.add(sh, 'enabled').name('武器收纳 (关=不挂背)');
+    fight.add(sh, 'drawSec', 0, 0.8, 0.02).name('取出动画时长 (s)');
+    fight.add(sh, 'stowSec', 0, 1.2, 0.02).name('收回动画时长 (s)');
+    fight.add(sh, 'outward', 0, 0.9, 0.02).name('取出绕行外扩 (m)');
+    // v9s.94：手去抓。grabFrac 同时决定「手伸过去的时长」与「武器晚多久离位」
+    fight.add(sh, 'grabIK').name('手去抓 (关=武器自己飞出来)');
+    fight.add(sh, 'grabFrac', 0, 0.85, 0.02).name('挂稳段占比 (抓握时长)');
+    fight.add(sh, 'grabMaxStretch', 1, 1.6, 0.02).name('抓握手臂拉长上限');
+  }
   fight.add(cb.weapons.greatsword, 'windup', 0.02, 0.6, 0.01).name('大剑前摇');
   fight.add(cb.weapons.greatsword, 'active', 0.02, 0.6, 0.01).name('大剑命中帧');
   fight.add(cb.weapons.greatsword, 'recovery', 0.05, 1, 0.01).name('大剑后摇');
@@ -320,12 +457,16 @@ export function createDebugPanel(
   const hurtF = sub(fightRoot, '受击分层');
   const hu = view.hurt;
   hurtF.add(hu, 'enabled').name('启用分层受击 (关=旧版对照)');
-  hurtF.add(hu, 'forceHitHeight', -1, 1, 0.01).name('强制部位 -1自动 / 0腹 / 1肩');
+  hurtF.add(hu, 'forceHitHeight', -1, 1, 0.01).name('强制部位 -1自动 / 0腹 / 0.6胸 / 1头');
   hurtF.add(hu, 'pulseRatio', 0.05, 0.6, 0.01).name('冲击→回弹分段');
   hurtF.add(hu, 'comShift', 0, 0.4, 0.005).name('整体重心偏离 (应 < 上身位移)');
   hurtF.add(hu, 'lowerScale', 0, 1, 0.01).name('下盘跟随骨盆比例');
   hurtF.add(hu, 'upperShiftScale', 0, 1, 0.01).name('上身位移缩放');
   hurtF.add(hu, 'maxUpperShift', 0, 0.4, 0.005).name('上身位移上限 (m)');
+  hurtF.add(hu, 'armAsymScale', 0, 1, 0.01).name('手臂左右不对称');
+  hurtF.add(hu, 'stepScale', 0, 0.4, 0.005).name('侧移踉跄');
+  hurtF.add(hu, 'wobbleAmp', 0, 0.4, 0.005).name('抗重复余震');
+  hurtF.add(hu, 'waistYawShare', 0, 1, 0.01).name('受击扭转腰段占比 (小=腰少胸多)');
   hurtF.add(hu.hitHeight, 'light', 0, 1, 0.01).name('轻击命中部位');
   hurtF.add(hu.hitHeight, 'heavy', 0, 1, 0.01).name('重击命中部位');
   hurtF.add(hu.hitHeight, 'knock', 0, 1, 0.01).name('击退命中部位');
@@ -333,10 +474,11 @@ export function createDebugPanel(
   hurtF.add(hu, 'leanHeavy', 0, 1.5, 0.01).name('重击力度');
   hurtF.add(hu, 'leanKnock', 0, 1.5, 0.01).name('击退力度');
   hurtF.add(hu, 'flashStrength', 0, 2, 0.05).name('受击闪光强度');
-  // 两套部位姿态逐项热调：打腹含胸蜷缩 / 屈膝多，打肩侧倾扭转 / 手臂被甩开
+  // 三档部位姿态逐项热调：打腹含胸蜷缩 / 屈膝多，打肩侧倾扭转 / 手臂被甩开，打头颈部甩动大
   for (const { name, p } of [
     { name: '打腹 (abdomen)', p: hu.abdomen },
-    { name: '打肩 (shoulder)', p: hu.shoulder },
+    { name: '打胸 (shoulder)', p: hu.shoulder },
+    { name: '打头 (head)', p: hu.head },
   ]) {
     const f = sub(hurtF, name);
     f.add(p, 'upperPitch', 0, 2, 0.01).name('上身前后倾斜');
@@ -349,6 +491,8 @@ export function createDebugPanel(
     f.add(p, 'knee', 0, 1.6, 0.01).name('屈膝');
     f.add(p, 'hip', 0, 1, 0.01).name('髋前倾');
     f.add(p, 'arm', -1, 1, 0.01).name('手臂 (正收拢 / 负甩开)');
+    f.add(p, 'headPitch', 0, 1.5, 0.01).name('头部俯仰甩动');
+    f.add(p, 'headYaw', 0, 1.5, 0.01).name('头部横向甩动');
   }
 
   // 派生招（剑盾冲锋盾击）—— 全部数值热调，enabled 可精确 A/B 对照
@@ -389,6 +533,26 @@ export function createDebugPanel(
    * 5) 表现 / 特效：挥击幅度、夸张化、刀光、腕部、握持
    * ---------------------------------------------------------------- */
   const lookRoot = top('表现 / 特效');
+  // v9s.x：量子破碎（闪现落点的空间涟漪 + 波峰顶点扭曲）。
+  // 绑的是 layer 内部那一份**实时**参数 —— 改完下一帧就生效，不用重建 scene。
+  if (quantum) {
+    const c = quantum.config;
+    const qr = sub(lookRoot, '量子破碎 / 闪现涟漪');
+    // 两套力度对比：切一下整组参数全换（amplitude / chaos / 半径 / 环透明度）
+    qr.add(c, 'preset', ['subtle', 'bold'])
+      .name('力度预设（小/大）')
+      .onChange((v: 'subtle' | 'bold') => quantum.applyPreset(v));
+    qr.add(c, 'startRadius', 0, 1, 0.02).name('出生半径 (m)');
+    qr.add(c, 'maxRadius', 1, 8, 0.1).name('最大半径 (m)');
+    qr.add(c, 'life', 0.2, 3, 0.05).name('生命 (s)');
+    qr.add(c, 'peakWidth', 0.1, 1.5, 0.02).name('波峰厚度 (m)');
+    qr.add(c, 'amplitude', 0, 0.6, 0.01).name('顶点位移 (m)');
+    qr.add(c, 'chaos', 0, 1, 0.02).name('顶点混乱度');
+    qr.add(c, 'ringOpacity', 0, 0.6, 0.01).name('地面环透明度');
+    qr.add(c, 'centerY', 0, 2, 0.05).name('波心离地 (m)');
+    qr.add(c, 'falloff', 0.5, 4, 0.1).name('强度衰减指数');
+    qr.addColor(c, 'color').name('地面环颜色');
+  }
   const exagg = sub(lookRoot, '挥击幅度 / 刀光');
   const sw = view.animation.swing!;
   exagg.add(sw, 'enabled').name('挥击身体幅度 开');
@@ -428,16 +592,26 @@ export function createDebugPanel(
   grip.add(ww, 'twistLag', 0, 0.06, 0.002).name('躯干扭转 → 剑横甩');
   grip.add(ww, 'maxTwist', 0, 0.9, 0.02).name('横甩上限 (rad)');
   const wm = view.weaponMount;
-  grip.add(wm, 'twoHandInsetX', 0, 0.3, 0.01).name('双手武器内收 (m)');
+  // v0.9.326：挂点基准按**语义组**组织（`defaults.oneHand` / `heavy` / `ranged` / …），
+  // 不再有 `swordPitchDeg` 这种带武器名的字段。滑杆绑到组上 —— 拖「单手剑前倾角」
+  // 改的是所有单手近战的基准，拖「重武器前倾角」改的是所有 heavy 武器。
+  // 单把武器的例外写在 `config/view/weapons/{id}.json`，不是滑杆。
+  const wmd = wm.defaults;
+  const one = wmd.oneHand;
+  const hvy = (wmd.heavy ??= {});
+  const chn = (wmd.channel ??= {});
+  const two = (wmd.twoHand ??= {});
+  grip.add(two, 'insetX', 0, 0.3, 0.01).name('双手武器内收 (m)');
   grip.add(wm, 'twoHandGripY', -0.5, 0, 0.01).name('副握点在柄上的位置');
   grip.add(wm, 'twoHandMaxStretch', 1, 1.8, 0.01).name('副手臂长拉伸上限');
   grip.add(wm, 'twoHandMinGrip', 0, 1, 0.02).name('最低握持权重（1=永不松手）');
   grip.add(wm, 'twoHandGripStart', 1, 1.4, 0.01).name('开始松手的臂展比');
   grip.add(wm, 'twoHandSlideRate', 0, 30, 1).name('握点滑柄跟随速率 (1/s)');
-  grip.add(wm, 'swordPitchDeg', 0, 90, 1).name('剑前倾角');
-  grip.add(wm, 'swordYawDeg', 0, 45, 1).name('剑外张角');
-  grip.add(wm, 'greatswordPitchDeg', 0, 90, 1).name('大剑前倾角');
-  grip.add(wm, 'staffPitchDeg', 0, 60, 1).name('法杖前倾角');
+  grip.add(one, 'mainPitchDeg', 0, 90, 1).name('单手近战前倾角');
+  grip.add(one, 'yawDeg', 0, 45, 1).name('单手近战外张角');
+  grip.add(one, 'cantDeg', 0, 30, 1).name('单手近战外撇角');
+  grip.add(hvy, 'mainPitchDeg', 0, 90, 1).name('重武器前倾角');
+  grip.add(chn, 'mainPitchDeg', 0, 60, 1).name('引导武器前倾角');
 
   /* ---------------------------------------------------------------- *
    * 6) 假人 / 混战：普通假人 AI、持械陪练、攻击节奏
@@ -516,5 +690,9 @@ export function createDebugPanel(
   tops.forEach((f) => f.close());
   gui.close();
 
-  return { gui, refreshWeapon: () => weaponCtrl.updateDisplay() };
+  return {
+    gui,
+    refreshWeapon: () => weaponCtrl.updateDisplay(),
+    refreshAo: () => aoCtrl.updateDisplay(),
+  };
 }

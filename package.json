@@ -1,7 +1,7 @@
 {
   "name": "playtest-harness",
   "private": true,
-  "version": "0.9.101",
+  "version": "0.9.399",
   "type": "module",
   "description": "可移植核心的 3D 玩法实验台：碰撞白盒场景 + 体素角色 + 2.5D 平滑跟随相机 + 隐形摇杆",
   "scripts": {
@@ -13,11 +13,15 @@
     "test:affected:list": "node scripts/test-affected.mjs --list",
     "test:watch": "vitest",
     "check:boundary": "node scripts/check-boundary.mjs",
+    "anim:audit": "node scripts/layer-audit.mjs",
+    "test:gate": "python3.11 -m unittest discover -s tools -p 'test_agent_sync.py' -v",
     "verify:portable": "vitest run tests/portable.test.ts && node scripts/check-boundary.mjs",
-    "verify": "npm run build && npm test && npm run verify:portable && npm run docs:check && npm run smoke",
+    "verify": "npm run test:gate && npm run build && npm test && npm run verify:portable && npm run config:check && npm run docs:check && npm run smoke",
+    "verify:fast": "npm run test:gate && npm run build && node scripts/test-affected.mjs --base origin/main && npm run verify:portable && npm run config:check && npm run docs:check && npm run smoke",
     "clip:lab": "python3 tools/clip-lab/clip_lab.py",
     "clip:lab:check": "python3 tools/clip-lab/clip_lab.py check",
     "clip:lab:selftest": "python3 tools/clip-lab/clip_lab.py selftest",
+    "clip:lab:channels": "python3 tools/clip-lab/clip_lab.py channels",
     "smoke": "python3 tools/smoke.py",
     "publish:preview": "node tools/publish-preview.mjs",
     "publish:pages": "python3.11 tools/publish-pages.py",
@@ -26,10 +30,14 @@
     "feat:finish": "python3.11 tools/agent-sync.py finish",
     "feat:status": "python3.11 tools/agent-sync.py status",
     "sweep": "python3 tools/sweep_sample.py",
-    "docs:check": "node scripts/check-docs.mjs && node scripts/check-facts.mjs",
+    "docs:check": "node scripts/check-docs.mjs && node scripts/check-facts.mjs && node tools/gen-state.mjs --check",
     "docs:facts": "node scripts/check-facts.mjs",
     "docs:facts:fix": "node scripts/check-facts.mjs --fix",
-    "feat:prune": "python3.11 tools/agent-sync.py prune"
+    "state:gen": "node tools/gen-state.mjs",
+    "state:check": "node tools/gen-state.mjs --check",
+    "feat:prune": "python3.11 tools/agent-sync.py prune",
+    "config:build": "node scripts/build-config.mjs --write",
+    "config:check": "node scripts/build-config.mjs"
   },
   "dependencies": {
     "lil-gui": "^0.19.2",

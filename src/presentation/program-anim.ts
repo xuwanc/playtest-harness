@@ -23,10 +23,10 @@ function wrapPi(a: number): number {
 /** 与 GaitPose 同构的全零姿态，作为跨步叠加的基线。 */
 function zeroPose(): GaitPose {
   return {
-    legL: { pitchX: 0, rollZ: 0, kneeX: 0 },
     legR: { pitchX: 0, rollZ: 0, kneeX: 0 },
+    legL: { pitchX: 0, rollZ: 0, kneeX: 0 },
     pelvisX: 0, pelvisY: 0, pelvisRoll: 0, sideLean: 0,
-    armL: 0, armR: 0, strafe: 0, backward: 0,
+    armR: 0, armL: 0, strafe: 0, backward: 0,
   };
 }
 
@@ -38,6 +38,33 @@ export type GaitDrive = {
   localForward: number;
   localRight: number;
   stride?: number;
+};
+
+/**
+ * 步态驱动器的跨帧状态（v0.9.339 从 `voxel-rig.ts` 的闭包里提出）。
+ *
+ * `lastDrive` 是解算输入的回读（诊断 / 验收用），`dirDriveF/R` 是跨帧推进的驱动符号，
+ * `lastLegs` 是解算结果的回读。三者构成「输入 → 符号整形 → 输出」一条链，
+ * 收在一起后排查「腿镜像」这类问题只需看一个对象。
+ */
+export type GaitDriveState = {
+  /** 本帧喂给 `solveGait` 的四个等效驱动量（诊断用） */
+  lastDrive: GaitDrive;
+  /**
+   * v9s.43：前后 / 左右摆腿的**驱动符号**（−1..1，线性，未做形状映射）。
+   * 硬符号在速度穿过 0 时会一帧取反 = 整条腿位镜像（实测单帧腿角跳 1.2 rad）；
+   * 这里按 `gaitCfg.dirFlipSec` 逐帧推进，交给 `solveGait` 用 smoothstep 收放摆幅。
+   * 初值取 +1：出生时站在待机姿态，第一帧即使方向相反也只是多淡 0.16s，无跳变。
+   */
+  dirDriveF: number;
+  dirDriveR: number;
+  /** v9s.149：去抖后的目标符号（±1）与「目标已偏离多久」（秒），左右各一份 */
+  dirSignF: number;
+  dirSignR: number;
+  signHoldF: number;
+  signHoldR: number;
+  /** v9n：本帧实际写入双腿的姿态（诊断用） */
+  lastLegs: { lp: number; lr: number; rp: number; rr: number };
 };
 
 /**
@@ -67,21 +94,45 @@ export function attackGaitDrive(
   blend: number,
   cfg: AttackStrideViewConfig,
   phaseBase: number = real.phase,
+  lunge: number = 0,
 ): GaitDrive {
   const b = clamp01(blend);
   if (b <= 0) return real;
   const p = clamp01(progress);
-  const cycles = Math.max(1, Math.round(cfg.cycles));
   const speed = Math.max(0, cfg.strideSpeed);
   // stepIndex = 单调步序（每段攻击 +1），不是 comboIndex：后者 3 连击后回到 1，
   // 第 3 段与下一轮第 1 段同为奇数 → 连续两刀跨同一条腿。
   const lead = stepIndex % 2 === 0 ? 1 : -1;
   const fb = clamp01(cfg.forwardBias);
-  // v9p：攻击跨步改走「物理步幅」路径。strideScale=0 → stride=0（旧回退路径，
-  // 摆幅随速度）；拉大时连续放大脚前伸距离（stride × reachRatio），步子不再碎。
-  // 攻击时 Core 锁自主移速 → real.stride 恒为基准步幅，乘积稳定不抖。
+  // v9p：攻击跨步走「物理步幅」路径（stride × reachRatio = 脚前伸）。
+  //
+  // v0.9.392：**步数与步幅改由本段预测位移（lunge）决定**。
+  //
+  // 旧实现的 `stride = strideScale × real.stride` 有个隐藏的错位：攻击前冲走
+  // `impulse`，`frameDist` 被 lunge 撑大 → `real.stride` 涨到 1.6~1.8m；而相位只走
+  // 半步（`cycles = 1`）—— 等于「告诉解算器这一步要走 1.7m，腿只有 0.4m」。解算器
+  // 把 reach 顶到钳制线、腿被拽到空中，脚相对身体只前后 ±0.1~0.19m（实测），
+  // 读作「跨步偏小、人滑过去」。
+  //
+  // 现在反过来算：先定「一步跨多远」（`stepSpanM`，腿长允许的量），再用预测位移
+  // 决定迈几步。lunge 0.7 / 0.9 / 1.4m 的大剑三段 → 1.6 / 2 / 3 步，步幅恒为
+  // `2 × stepSpanM`（脚前伸 = stepSpanM/2，稳稳落在腿长余量内）。
+  // lunge 未知（0）时退回旧式，观感不变。
   const realStride = Math.max(0, real.stride ?? 0);
-  const stride = Math.max(0, cfg.strideScale ?? 0) * realStride;
+  const span = Math.max(0.2, cfg.stepSpanM ?? 0.45);
+  const minCycles = Math.max(1, Math.round(cfg.cycles));
+  const maxCycles = Math.max(minCycles, Math.round(cfg.maxSteps ?? 3));
+  const lungeM = Math.max(0, lunge);
+  // v0.9.399 试过把步数取整（1.27 步 → 1 步），撤回：取整只在「步数 ≤ 2」时贴合直觉，
+  // 一旦 lunge 到 1.4m（3 步），相邻两段推进量是 π 与 3π —— 模 2π 后同侧，
+  // **反而不换腿**（v9s41 断言直接红：起手相位 −π）。步数 ∝ 位移 与 每段换腿
+  // 在「偶数步」上不可兼得，是设计冲突，不是取整能修的（见 known-limits）。
+  const cycles = lungeM > 1e-6
+    ? Math.min(maxCycles, Math.max(minCycles, lungeM / span))
+    : minCycles;
+  const stride = lungeM > 1e-6
+    ? 2 * span
+    : Math.max(0, cfg.strideScale ?? 0) * realStride;
   // v9s.41：相位改为**单向推进半圈（π）= 迈一步**，不再往返归零。
   //
   // 旧版是 0→π×cycles→0 的往返脉冲：每段攻击从同一基准摆出去再摆回来，整段结束
@@ -144,19 +195,19 @@ export function attackStridePose(
   const p = clamp01(progress);
   const env = Math.sin(Math.PI * p) ** 2;
   if (env <= 1e-12) return pose;
-  // legL 在 -1 侧、legR 在 +1 侧；偶数段右腿领先、奇数段左腿领先（沿用 applyStep 的交替语义）
+  // legR 在 -1 侧、legL 在 +1 侧；偶数段右腿领先、奇数段左腿领先（沿用 applyStep 的交替语义）
   const lead = comboIndex % 2 === 0 ? 1 : -1;
   const lLead = lead < 0;
   const rLead = lead > 0;
   const pitch = cfg.stepPitch * env;
   const knee = cfg.stepKnee * env;
   const side = cfg.stepSide * env;
-  pose.legL.pitchX = lLead ? -pitch : pitch * 0.55;
-  pose.legR.pitchX = rLead ? -pitch : pitch * 0.55;
-  pose.legL.kneeX = lLead ? knee : knee * 0.4;
-  pose.legR.kneeX = rLead ? knee : knee * 0.4;
-  pose.legL.rollZ = -side * lead;
-  pose.legR.rollZ = side * lead;
+  pose.legR.pitchX = lLead ? -pitch : pitch * 0.55;
+  pose.legL.pitchX = rLead ? -pitch : pitch * 0.55;
+  pose.legR.kneeX = lLead ? knee : knee * 0.4;
+  pose.legL.kneeX = rLead ? knee : knee * 0.4;
+  pose.legR.rollZ = -side * lead;
+  pose.legL.rollZ = side * lead;
   pose.pelvisX = cfg.stepSway * env * lead;
   pose.pelvisY = -cfg.stepDip * env; // 负值 = 重心下沉
   pose.pelvisRoll = side * 0.25 * lead;
@@ -236,25 +287,25 @@ export function poseWeights(
 export function mixLowerGait(a: GaitPose, b: GaitPose, k: number): GaitPose {
   const t = clamp01(k);
   if (t <= 0) return a;
-  if (t >= 1) return { ...a, ...b, armL: a.armL, armR: a.armR, strafe: a.strafe, backward: a.backward };
+  if (t >= 1) return { ...a, ...b, armR: a.armR, armL: a.armL, strafe: a.strafe, backward: a.backward };
   const mix = (x: number, y: number): number => x + (y - x) * t;
   return {
-    legL: {
-      pitchX: mix(a.legL.pitchX, b.legL.pitchX),
-      rollZ: mix(a.legL.rollZ, b.legL.rollZ),
-      kneeX: mix(a.legL.kneeX, b.legL.kneeX),
-    },
     legR: {
       pitchX: mix(a.legR.pitchX, b.legR.pitchX),
       rollZ: mix(a.legR.rollZ, b.legR.rollZ),
       kneeX: mix(a.legR.kneeX, b.legR.kneeX),
     },
+    legL: {
+      pitchX: mix(a.legL.pitchX, b.legL.pitchX),
+      rollZ: mix(a.legL.rollZ, b.legL.rollZ),
+      kneeX: mix(a.legL.kneeX, b.legL.kneeX),
+    },
     pelvisX: mix(a.pelvisX, b.pelvisX),
     pelvisY: mix(a.pelvisY, b.pelvisY),
     pelvisRoll: mix(a.pelvisRoll, b.pelvisRoll),
     sideLean: a.sideLean,
-    armL: a.armL,
     armR: a.armR,
+    armL: a.armL,
     strafe: a.strafe,
     backward: a.backward,
   };
@@ -268,22 +319,22 @@ export function scaleGaitPose(pose: GaitPose, gaitScale: number): GaitPose {
   const k = clamp01(gaitScale);
   if (k === 1) return pose;
   return {
-    legL: {
-      pitchX: pose.legL.pitchX * k,
-      rollZ: pose.legL.rollZ * k,
-      kneeX: pose.legL.kneeX * k,
-    },
     legR: {
       pitchX: pose.legR.pitchX * k,
       rollZ: pose.legR.rollZ * k,
       kneeX: pose.legR.kneeX * k,
     },
+    legL: {
+      pitchX: pose.legL.pitchX * k,
+      rollZ: pose.legL.rollZ * k,
+      kneeX: pose.legL.kneeX * k,
+    },
     pelvisX: pose.pelvisX * k,
     pelvisY: pose.pelvisY * k,
     pelvisRoll: pose.pelvisRoll * k,
     sideLean: pose.sideLean * k,
-    armL: pose.armL * k,
     armR: pose.armR * k,
+    armL: pose.armL * k,
     strafe: pose.strafe,
     backward: pose.backward,
   };

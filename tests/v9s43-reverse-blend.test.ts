@@ -1,3 +1,4 @@
+import { traitsTable } from '../src/core/weapon-traits';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createVoxelRig } from '../src/presentation/voxel-rig';
@@ -17,7 +18,7 @@ function makeRig(w: World, flipSec: number) {
   const rig = createVoxelRig(
     raw.view.voxel, raw.view.colors, w.config.moveSpeed,
     raw.view.orientation, { ...raw.view.gait, dirFlipSec: flipSec },
-    raw.view.weaponMount, raw.view.lean, raw.view.hurt, raw.view.animation,
+    raw.view.weaponMount, raw.view.lean, raw.view.hurt, raw.view.animation, undefined, undefined, undefined, undefined, traitsTable(raw.core.combat)
   );
   return { rig, n: rigNodes(rig) };
 }
@@ -34,8 +35,8 @@ function trace(w: World, flipSec: number, a: Intents, b: Intents, frames = 50): 
   const rec = (): void => {
     const g = rig.gaitDebug();
     out.push({
-      L: n.hipL.rotation.x, R: n.hipR.rotation.x,
-      rl: n.hipL.rotation.z, rr: n.hipR.rotation.z,
+      L: n.hipR.rotation.x, R: n.hipL.rotation.x,
+      rl: n.hipR.rotation.z, rr: n.hipL.rotation.z,
       dirF: g.dirF, dirR: g.dirR,
       spd: Math.hypot(w.character.velocity.x, w.character.velocity.z),
     });
@@ -119,20 +120,20 @@ describe('v9s.43 · 换向融合（前 → 后、左 → 右 不抽腿）', () =
     // 前后摆幅 = asin(reach / legLen)，reach = stride × reachRatio
     const reach = 1 * cfg.reachRatio;
     const expectJump = 2 * Math.asin(reach / 0.85);
-    expect(Math.abs(fwd.legL.pitchX - back.legL.pitchX)).toBeCloseTo(expectJump, 6);
+    expect(Math.abs(fwd.legR.pitchX - back.legR.pitchX)).toBeCloseTo(expectJump, 6);
     // 硬翻远大于正常跨步的单帧变化（≈0.5 rad）—— 这一条就是旧 bug 的量化
-    expect(Math.abs(fwd.legL.pitchX - back.legL.pitchX)).toBeGreaterThan(0.5);
+    expect(Math.abs(fwd.legR.pitchX - back.legR.pitchX)).toBeGreaterThan(0.5);
 
     // 融合到中途（dirF = 0）：两个方向给出**完全相同**的姿态，腿并拢、不镜像
     const fwdMid = solveGait({ ...base, dirF: 0 }, cfg);
     const backMid = solveGait({ ...base, localForward: -4.2, dirF: 0 }, cfg);
-    expect(fwdMid.legL.pitchX).toBeCloseTo(0, 12);
-    expect(backMid.legL.pitchX).toBeCloseTo(0, 12);
-    expect(fwdMid.legL.pitchX).toBe(backMid.legL.pitchX);
+    expect(fwdMid.legR.pitchX).toBeCloseTo(0, 12);
+    expect(backMid.legR.pitchX).toBeCloseTo(0, 12);
+    expect(fwdMid.legR.pitchX).toBe(backMid.legR.pitchX);
     // 半途（dirF = 0.5）摆幅正好一半
     const half = solveGait({ ...base, dirF: 0.5 }, cfg);
-    expect(Math.abs(half.legL.pitchX)).toBeLessThan(Math.abs(fwd.legL.pitchX) * 0.7);
-    expect(Math.abs(half.legL.pitchX)).toBeGreaterThan(Math.abs(fwd.legL.pitchX) * 0.3);
+    expect(Math.abs(half.legR.pitchX)).toBeLessThan(Math.abs(fwd.legR.pitchX) * 0.7);
+    expect(Math.abs(half.legR.pitchX)).toBeGreaterThan(Math.abs(fwd.legR.pitchX) * 0.3);
   });
 
   it('走路时前后换向：单帧腿角跳变不超过正常跨步（旧行为 1.0 rad+）', () => {
@@ -160,13 +161,13 @@ describe('v9s.43 · 换向融合（前 → 后、左 → 右 不抽腿）', () =
     const right = solveGait(base, cfg);
     const left = solveGait({ ...base, localRight: -4.2 }, cfg);
     // 同一条腿在左右两个方向上的姿态：原本是「一帧镜像」，实测差 0.5 rad
-    const mirrorJump = Math.abs(right.legR.rollZ - left.legR.rollZ);
+    const mirrorJump = Math.abs(right.legL.rollZ - left.legL.rollZ);
     expect(mirrorJump).toBeGreaterThan(0.4);
     // 融合到中途：两侧摆腿都回到 0（腿并拢），不会一帧跳到对侧
     const midR = solveGait({ ...base, dirR: 0 }, cfg);
     const midL = solveGait({ ...base, localRight: -4.2, dirR: 0 }, cfg);
-    expect(Math.abs(midR.legR.rollZ)).toBeLessThan(1e-9);
-    expect(Math.abs(midL.legR.rollZ)).toBeLessThan(1e-9);
+    expect(Math.abs(midR.legL.rollZ)).toBeLessThan(1e-9);
+    expect(Math.abs(midL.legL.rollZ)).toBeLessThan(1e-9);
     // 交叉步 / 侧倾同源，也必须同步归零（否则腿并了、骨盆还在甩）
     expect(Math.abs(midR.pelvisRoll)).toBeLessThan(1e-9);
     expect(Math.abs(midR.sideLean)).toBeLessThan(1e-9);
@@ -200,5 +201,46 @@ describe('v9s.43 · 换向融合（前 → 后、左 → 右 不抽腿）', () =
     for (let i = 1; i < rows.length; i++) {
       expect(Math.abs(rows[i].dirF - rows[i - 1].dirF)).toBeLessThanOrEqual(limit);
     }
+  });
+/**
+   * v9s.82：转身闸门开着时**冻结**步态方向符号。
+   *
+   * 真机复现（单步推进）：按「后退」不是倒着走，Core 会先把身体转 180°（83ms / 5 步）。
+   * 转完那一刻速度在局部坐标系里从「向后」翻成「向前」，dirF 的目标跟着翻正，
+   * 于是 dirF 走出 +0.79 → −0.67 → +1 的 V 形，**两次穿过 0**，两腿在 0.25s 内并拢两次
+   * （脚间距 0.331 → 0.129，−61%）。旧实现在这条用例上 `min(dirF)` 会是负值。
+   */
+  it('身体转身期间 dirF 不翻符号（不再「并两次腿」）', () => {
+    const w = makeWorld();
+    const { rig } = makeRig(w, raw.view.gait.dirFlipSec);
+    const rows: { dirF: number; yaw: number }[] = [];
+    const step = (dir: number): void => {
+      run(w, 1, intent({ moveZ: dir }));
+      // v0.9.369：`turn` 必须传 —— 线上 `three-scene` 就是这么调的。不传的话表现层
+      // 看不见「正在原地转身」，底盘只能按普通限速追，落后量顶到 45°。
+      rig.update(w.character, w.combat, w.playerHurt, FIXED_DT, false, w.time,
+        undefined, w.turnInPlace);
+      const g = rig.gaitDebug() as any;
+      rows.push({ dirF: g.dirF, yaw: w.character.bodyYaw, spin: g.spin, off: g.chassisOff, hip: g.hipYaw } as any);
+    };
+    // 与真机同一条路径：先前进，再按「后退」→ Core 会急转 180°（探针实测 83ms / 5 步）
+    for (let i = 0; i < 40; i++) step(1);
+    const mark = rows.length - 1;
+    for (let i = 0; i < 60; i++) step(-1);
+
+    const seg = rows.slice(mark);
+    // 前提：Core 确实把身体转了过去（否则测的不是这条路径）
+    const turned = Math.max(...seg.map((r) => Math.abs(r.yaw))) > 2.0;
+    expect(turned).toBe(true);
+    // v0.9.369：底盘允许落后身体，所以转身开始时「腿还在旧朝向、速度已经是新方向」，
+    // dirF 会**真的**从 +1 走到 −1 —— 这是对的（脚要往后蹬）。
+    // 守的是旧 bug 的 V 形：一次转身只许穿过 0 一次，不许「负了又正」（并两次腿）。
+    let flips = 0;
+    for (let i = 1; i < seg.length; i++) {
+      const a = seg[i - 1].dirF;
+      const b = seg[i].dirF;
+      if (a !== 0 && b !== 0 && Math.sign(a) !== Math.sign(b)) flips++;
+    }
+    expect(flips).toBeLessThanOrEqual(1);
   });
 });

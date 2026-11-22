@@ -1,3 +1,4 @@
+import { traitsTable } from '../src/core/weapon-traits';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { step } from '../src/core';
@@ -47,10 +48,14 @@ type Frame = {
 
 function run(weapon: string, frames = 150, attack = true): Frame[] {
   const w = makeWorld();
+  // v0.9.369：这条测的是收招后「手臂 / 躯干回位」。夹具里有 4 个假人，注视会让身体
+  // 在攻击结束后继续缓慢转向目标 —— 底盘按规则（静止不动）留在原处，腰一直拧着，
+  // 量到的就不是收招。注视另有专项用例。
+  w.modules.gaze = false;
   const rig: VoxelRig = createVoxelRig(
     raw.view.voxel, raw.view.colors, w.config.moveSpeed,
     raw.view.orientation, raw.view.gait, raw.view.weaponMount, raw.view.lean, raw.view.hurt,
-    raw.view.animation, { ...raw.view.ik, enabled: false },
+    raw.view.animation, { ...raw.view.ik, enabled: false }, undefined, undefined, undefined, traitsTable(raw.core.combat)
   );
   (w.combat as unknown as { weapon: string }).weapon = weapon;
   const out: Frame[] = [];
@@ -74,7 +79,7 @@ function run(weapon: string, frames = 150, attack = true): Frame[] {
     out.push({
       phase: w.combat.phase,
       strike: d.strike,
-      arm: rig.group.getObjectByName('shoulderR')!.rotation.x as number,
+      arm: rig.group.getObjectByName('shoulderL')!.rotation.x as number,
       torso: bulk.yaw,
       blending: w.combat.phase !== 'idle' && (d.strike < 0.999 || d.strike > 0.001),
       poseW: d.poseW,
@@ -118,7 +123,7 @@ const maxFrameStep = (list: Frame[], from: number, to: number): number => {
 
 describe('v9s.55 起手 / 收招与待机衔接', () => {
   for (const weapon of ['sword-shield', 'greatsword', 'dual-swords']) {
-    it(`${weapon}：起手不跳帧（单帧 < 0.25 rad）`, () => {
+      it(`${weapon}：起手不跳帧（单帧 < 0.25 rad）`, () => {
       const f = run(weapon);
       const enter = f.findIndex((x) => x.phase !== 'idle');
       expect(enter).toBeGreaterThan(0);
@@ -134,16 +139,20 @@ describe('v9s.55 起手 / 收招与待机衔接', () => {
       expect(maxFrameStep(f, exit - 3, exit + 2)).toBeLessThan(0.25);
     });
 
-    it(`${weapon}：蓄势段停在 u=0、收招段保持 u=1（不再倒回半挥）`, () => {
+    it(`${weapon}：蓄势段停在 u=0、收招段从 poseTail 起播（不再倒回半挥）`, () => {
       const f = run(weapon);
       const windup = f.filter((x) => x.phase === 'windup');
       expect(windup.length).toBeGreaterThan(2);
       expect(Math.min(...windup.map((x) => x.strike))).toBeLessThan(0.02);
       // recovery 的前 3 帧：此时战斗姿态还在（权重未归零），采样点应停在挥出满。
       // 收招后段 combatPoseW→0，姿态层已经交还待机，strike 会清 0 —— 那是交还，不是倒退。
+      // v9s.134：配了 `poseTail` 的段（剑盾盾顶 0.585）会从撞击帧继续往后播，
+      // 而不是硬停在 u=1 —— 那正是「顶住 → 撕拉 → 回架」能被看见的前提。
+      const tailFloor = raw.core.combat.weapons[weapon as 'sword-shield']
+        .comboTimings?.[0].poseTail ?? 1;
       const tail = f.filter((x) => x.phase === 'recovery').slice(0, 3);
       expect(tail.length).toBeGreaterThan(0);
-      expect(Math.min(...tail.map((x) => x.strike))).toBeGreaterThan(0.9);
+      expect(Math.min(...tail.map((x) => x.strike))).toBeGreaterThan(tailFloor - 0.05);
     });
 
     it(`${weapon}：剑身跟着一起淡，不在权重归零那帧跳回待机`, () => {

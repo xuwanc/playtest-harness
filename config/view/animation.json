@@ -1,0 +1,58 @@
+{
+  "skinMerge": true,
+  "attack": {
+    "lowerBodyWeight": 0,
+    "gaitWeight": 1,
+    "blendRate": 14,
+    "moveTakeover": {
+      "speed": 0.35,
+      "full": 1.2,
+      "windup": 0.55,
+      "recovery": 1,
+      "settle": 1
+    }
+  },
+  "stride": {
+    "cycles": 1,
+    "strideSpeed": 2.4,
+    "strideScale": 1.3,
+    "forwardBias": 0.9,
+    "stepPitch": 0.55,
+    "stepKnee": 0.5,
+    "stepSide": 0.3,
+    "stepDip": 0.07,
+    "stepSway": 0.05,
+    "stepReach": 0.12,
+    "stepSideReach": 0.09,
+    "stepDipReach": 0.035,
+    "heavyScale": 0.7,
+    "stepSpanM": 0.55,
+    "maxSteps": 3
+  },
+  "landing": {
+    "enabled": true,
+    "duration": 0.34,
+    "compressRatio": 0.18,
+    "crouchDepth": 0.13,
+    "kneeBend": 0.62,
+    "hipPitch": 0.3,
+    "upperPitch": 0.16,
+    "armTuck": 0.22,
+    "lowerScale": 0.45,
+    "impactSpeed": 9,
+    "minScale": 0.45,
+    "jumpAnticipation": 0.32,
+    "anticipationDuration": 0.13
+  },
+  "stretch": {
+    "enabled": true,
+    "swingArm": 1.45,
+    "chargeArm": 0.88,
+    "runLeg": 1,
+    "torsoGain": 0.5,
+    "impactSquash": 0.2,
+    "impactDecay": 11,
+    "volumeExp": 0.5,
+    "smoothing": 30
+  }
+}

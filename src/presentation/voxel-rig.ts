@@ -1,339 +1,208 @@
 /**
- * 主角骨架：装配（层级 + 武器挂点）与逐帧姿态解算。
+ * 主角骨架的**逐帧流水线**与对外契约。
  *
- * 2700 行是**结构决定的**，不是堆出来的：`createVoxelRig` 内部是一条固定的逐帧流水线
- * （读 Core 状态 → 步态 → 攻击混合 → 受击分层 → IK → 平衡配重 → 写回骨骼），
- * 相邻阶段共享 40+ 个跨帧状态量（停步窗口、惯性脉冲、段间过渡起点……）。
- * 把阶段拆成独立函数要把这些状态整体穿成 context 对象：收益是文件变短，
- * 代价是每帧多一层间接、每个状态都要去 context 里找定义 —— 不划算，故不硬拆。
+ * ## 它负责什么
+ * 一帧内：读 Core 状态 → 步态 → 攻击混合 → 受击分层 → 落脚 IK → 平衡配重 → 写回骨骼。
+ * `update()` 只剩 20 行编排：造本帧只读输入 → 按声明表跑层 → 驱动层落盘 + 次级动画。
+ * 真正的每一层是 [8/9] 里的一个 `stepXxx` 函数，声明在 [8.5/9] 的表里。
  *
- * 已经拆出去的部分（这是它现在仍然可读的原因）：
- *   rig-parts.ts     武器 / 身体零件的几何构建（无状态）
- *   gait.ts          步态数学（纯函数）
- *   program-anim.ts  程序动画权重与混合
- *   hurt-pose / balance / inertia / rig-ik   各层解算器
+ * ## 三层（ADR-013）
+ *   角色逻辑层 Core      零依赖、固定步长、不碰 DOM
+ *   动画逻辑层 [8/9]     读状态 → 写姿态（过渡期仍直接写骨骼）；**不认识次级骨骼**
+ *   骨架驱动层 [8.5/9]   落盘 + 次级动画（胡子这类「被主姿态驱动的附属链」）
  *
- * 往里加东西前先问「这是数学还是编排」：数学进上面的模块，别在这里长分支。
+ * 层没有开关，只有权重：`rig.setLayerWeight(id, 0)` 等于「这一层不存在」，下层结果原样通过 ——
+ * 不需要任何「关掉时的补偿」。
+ *
+ * ## 为什么还剩三千八百行
+ *
+ * 这里已经**没有「没搬走的旧流水线」**了：下盘 / 上盘 / 战斗三团都在 `rig/*-stage.ts`，
+ * 骨架装配、武器模型、刀身拖影各有模块。剩下的是四块结构上压不下去的东西（行数为约数）：
+ *
+ * | 段 | 行 | 内容 | 为什么留在这里 |
+ * | --- | --- | --- | --- |
+ * | `[3/9]` | ≈440 | 姿态缓冲 / 探针 / 基准姿态 | 每层每帧都读写，出闭包要穿三十个句柄 |
+ * | `[5/9]` | ≈510 | 收纳运行时（sway / applySheath） | 逐帧改骨架节点，与实例绑定 |
+ * | `[6/9]` | ≈1160 | 各层 state 的**实例** | 一行一个 `createXxxState(...)` + 配置解构，线性堆积 |
+ * | `[9/9]` | ≈560 | 对外 API：`update` + 四十来个调试读数 | 一个读数一个字段，没有可合并的结构 |
+ *
+ * `[6/9]` 是最大的一块，也最容易被误读：它**不是**「一百多个裸 `let`」——
+ * 闭包级 `let` 现在只剩 5 个，其余全收进了各层 state 工厂。对象化的代价是把声明
+ * 摊成构造参数表，换来的是「谁写、谁读、何时归零」写进了类型而不是注释。
+ *
+ * v0.9.341 起 `3.0 spine` 剩下的六件事（脊柱定稿 / 握持 / 足 IK 准备 / 手地 /
+ * 头水平 / 挂点 + 帧尾）也搬去 `rig/spine-stage.ts`。共享可写量先收进
+ * `rig/spine-state.ts` 的 `SpineState` —— `2.x` 写、`3.x` 定稿、帧尾读数读，
+ * 三个角色都不是这一层的私产。
+ *
+ * v0.9.340 起足 IK 流水线（`4.00 ~ 4.06`，十段）搬去 `rig/foot-stage.ts`：
+ * 脚位缓冲与二十来个诊断读数收进 `FootStageState`，其余状态机（`footPlant` /
+ * `turnFeet` / `contactS` / `lowerOwnerS`）作为 deps 传引用 —— 它们同时被调试读数
+ * 与 `test` 直接构造，所有权不在这一层。
+ *
+ * v0.9.342 起 `2.0 combat` 整团（攻击姿态本体 + 段间过渡 / 写骨骼 / 弓的两条剪辑）
+ * 搬去 `rig/combat-stage.ts`。它与 `3.0 spine` 的切法不同：那六个函数能拆开搬，
+ * 这一团拆不开 —— `applyCombatPose` 只是分派，观感参数全在三个下游里，只搬壳等于没搬。
+ * 私有状态进 `CombatStageState`；`swingS` / `handS` 借用，因为肩 / 腕 / 副手 IK 都在写。
+ *
+ * 所以拆分的原则是**按「有没有状态」切**，不是按行数切：
+ *   无状态 → 搬出去（骨架装配、武器模型、刀身拖影、契约类型）
+ *   有状态 → 留在同一闭包里，但每层一个函数（[8/9]），签名写明它的入参与产出
+ *
+ * ## 结构地图（grep `[n/9]` 跳到该段；锚点不用行号，代码漂移也不会失效）
+ *   [1/9] 契约与工具      re-export / clamp / 常量（契约实体在 voxel-rig-types.ts）
+ *   [2/9] 骨架装配        → voxel-rig-skeleton.ts（纯构造）
+ *   [3/9] 姿态缓冲与探针  pose buffer / basePose / restPose / probe / stages / mark
+ *   [4/9] 落脚 IK 锚点    → rig/foot-stage.ts（十段流水线，v0.9.340 搬出）
+ *   [5/9] 武器与收纳      → voxel-rig-weapons.ts（模型）+ 本地运行时（sway / applySheath）
+ *   [6/9] 逐帧状态        跨帧 `let`：谁写、谁读、何时归零
+ *   [7/9] 刀身拖影        → voxel-rig-smear.ts
+ *   [8/9] 帧流水线        三层已搬出 → rig/lower-stage.ts / rig/spine-stage.ts / rig/combat-stage.ts
+ *   [8.5/9] 三层接缝      层声明表（base + 十四层，order 0~1000）/ 驱动层 / 次级解算器
+ *   [9/9] 对外 API        update / 30+ 调试读数 / 层权重 / dispose
+ *
+ * ## 往里加东西前先问三句
+ *   「这是数学还是编排」—— 数学进 gait.ts / program-anim.ts / rig-ik.ts，别在这里长分支；
+ *   「有没有跨帧状态」—— 没有就搬出去，有就进 [6/9] 并在注释里写清生命周期；
+ *   「插在流水线哪一步」—— 新阶段写成 `stepXxx` 放进 [8/9]，不要往 update 里加代码。
+ *
+ * ## 已抽出的模块
+ *   voxel-rig-types.ts     契约类型：VoxelRig / Limb / Leg / WeaponParts / BladeGeom
+ *   voxel-rig-skeleton.ts  骨架装配（层级 / 尺寸派生 / 造型特征）
+ *   voxel-rig-weapons.ts   武器模型 / 合批 / 刃标记 / 收纳锚
+ *   voxel-rig-smear.ts     刀身拖影（顶点形变）
+ *   anim/pose.ts           语义姿态 + 混合/叠加数学（ADR-013 §3–4）
+ *   anim/layers.ts         层执行模型：顺序 / 权重 / 合成
+ *   rig/combat-stage.ts    `2.0 combat`：攻击姿态本体 + 剪辑回放（v0.9.342 搬出）
+ *   rig/combat-state.ts    那一层的跨帧状态 + `HandState`（腕 / 副握点）
+ *   rig/orders.ts          肩 / 髋的欧拉序（两处共用，避免「同一件事两个来源」）
+ *   rig/foot-stage.ts      足 IK 流水线 4.00~4.06（v0.9.340 搬出，状态在 `FootStageState`）
+ *   rig/spine-stage.ts     `3.0 spine` 六件事 + 帧尾（v0.9.341 搬出）
+ *   rig/spine-state.ts     那一层与 `2.x` 共享的可写量（`SpineState`）
+ *   rig/lower-stage.ts     `1.0 lower`：下盘 + 帧首输入（v0.9.339 搬出，工厂 + 显式 deps）
+ *   rig/lower-motion.ts    那一层的 15 个跨帧状态（对象化之后才过得了文件边界）
+ *   rig/driver.ts          驱动层：落盘 + 次级挂载
+ *   rig/secondary*.ts      次级解算器（胡子）
+ *   rig-parts.ts           武器 / 身体零件的几何构建（无状态）
+ *   gait.ts / program-anim.ts / hurt-pose / balance / inertia / rig-ik   各层解算器
  */
 import * as THREE from 'three';
-import { wrapAngle } from '../core';
+import {
+  clipHasBladeChannels, clipHasChannel, createMarkSweep, samplePoseClip, wrapAngle,
+} from '../core';
+import type { ClipMark } from '../core';
+import { DEFAULT_WEAPON_TRAITS, type WeaponTraits } from '../core/weapon-traits';
+import { solveShieldFwd } from './shield-target';
 import type {
   CharacterState, ColorConfig, CombatState, GaitViewConfig, HurtState, HurtViewConfig,
   IKViewConfig, LeanViewConfig, LinkState, LinkViewConfig, OrientationViewConfig,
   BalanceViewConfig,
-  ProgramAnimViewConfig, StanceViewConfig, SwingPoseViewConfig, TurnInPlaceState,
+  PoseClip,
+  ProgramAnimViewConfig, StanceViewConfig, SwingPoseViewConfig,
+  TurnInPlaceState,
+  SheathSwayConfig,
   VoxelConfig, WeaponId,
   WeaponMountConfig,
   WeaponWristViewConfig,
 } from '../core';
-import {
-  solveGait, solveStopGait, nextFeetTogetherPhase, strafeHipYaw, backStrafeKeep,
-  backHipYawTarget,
-  stopBlendGate, chestYawFromHip, solveStopInertia, bodyLocalDir,
-  stopYawFade, solveTurnStep, slewDirSign, slewHipTarget, turnSpinGate,
-  hipFlipWeight, hipTrackRate, slewGate,
-  idleStanceConfig, idleStanceTarget, leadFootIsLeft, mixIdleStance, solveIdleStance,
-  heelToeAngle,
-} from './gait';
-import type { GaitInput } from './gait';
-import {
-  attackBlendStep, attackGaitDrive, attackStridePose, landingImpactScale,
-  mixLowerGait, poseWeights, pulseValue, scaleGaitPose,
-} from './program-anim';
-import type { GaitDrive } from './program-anim';
+import { chestYawFromHip, idleStanceConfig } from './gait';
+import { breathScale, createPostureState } from './anim/posture';
+import { createCombatLayerState, stepCombatFade } from './anim/combat';
+import { createStopSettleState } from './anim/locomotion-stop';
+import type { MoveTakeoverInput, StopSettleInput } from './anim/locomotion-stop';
+import { createStartWindowState } from './anim/locomotion-start';
+import { landingImpactScale, pulseValue } from './program-anim';
+import type { GaitDriveState } from './program-anim';
 import { emptyHurtPose, solveHurtPose } from './hurt-pose';
 import { counterRateFor, feedForwardLateral, solveBalance } from './balance';
-import type { BalancePoint, BalanceResult } from './balance';
+import type { BalancePoint } from './balance';
 import type { HurtPose } from './hurt-pose';
-import { solveInertiaPose } from './inertia';
-import { applyFootIK, captureIKBase, EMPTY_IK_DIAGNOSTICS } from './rig-ik';
-import { blendIKAngles, solveTwoBoneIK } from './ik';
-import type { IKDiagnostics, IKLimb } from './rig-ik';
-import { pitchInModelSpace } from './rig-space';
-import {
-  capturePoseQuat, composePoseQuat, createPoseQuat, deltaPoseQuat, setPoseNodeEuler,
-  setPoseNodeIdentity,
-} from './pose-quat';
-import type { PoseQuat } from './pose-quat';
+import { createTurnFeetState } from './turn-feet';
+import { mergeBodySkin } from './skin-merge';
+import { group } from './rig-parts';
+import type { VoxelRig, Limb, BladeGeom, FiredMark } from './voxel-rig-types';
+export type { VoxelRig, BladeGeom, FiredMark } from './voxel-rig-types';
+import type { IKDiagnostics } from './rig-ik';
+import { pitchInModelSpace, quatInModel } from './rig-space';
+import { projectChain, CHAIN_UP } from './pose-frames';
 import { AnimProbe } from './anim-probe';
-import type { ProbeNodeSpec, ProbeReport } from './anim-probe';
+import type { ProbeNodeSpec } from './anim-probe';
 import { ANIM_LAYERS } from './anim-layers';
-import { normalizeSegments, spineWeights, spineYawCurve } from './spine-chain';
 import {
-  decayImpact, NEUTRAL_STRETCH, smoothStretch, solveStretch,
-} from './limb-stretch';
+  createLayerStack, type AnimGlobals, type LayerKind, type LayerStage,
+} from './anim/layers';
+import { createPoseBlender } from './anim/pose-blender';
+import { createFrameBoard, type FrameBoard } from './anim/frame-board';
+import { writeClipArms } from './anim/clip-arms';
+import { createMountLookup } from './rig/weapon-mount';
+import { resetWeaponProps, type WeaponProps } from './rig/weapon-props';
+import { createSwingState } from './anim/swing-state';
+import type { WeaponViewEntry } from '../core';
+import { addTorso } from './anim/torso';
+import { createGaitAssembleState } from './anim/locomotion';
+import { createContactState } from './contact';
+import type { ContactConfig } from './contact';
+import type { GaitAssembleInput } from './anim/locomotion';
+import { createRigDriver } from './rig/driver';
+import { ARM_PRIO, armTargetOf, solveArmTargets } from './arm-grip';
+import type { ArmTarget, ArmTargetSpec } from './arm-grip';
+import { handCorners, localBoxOf, lowestCornerY, solveHandFloor } from './rig/hand-floor';
+import { createFootPlant } from './foot-plant';
+import { createFootStage } from './rig/foot-stage';
+import {
+  createPose, resetPose, J, addJoint, setJoint, editJoint, jointEuler, invalidateEuler,
+} from './anim/pose';
+import {
+  applyPose, assertTakenBound, type PoseBones, type PosePosBase, type PoseShiftBone,
+} from './rig/pose-apply';
+import { createPoseBuffer, poseOf } from './pose-buffer';
+import { MAX_SPINE_SEGMENTS, solveTorso } from './spine-chain';
+import { buildSkeleton } from './voxel-rig-skeleton';
+import { buildWeaponRig } from './voxel-rig-weapons';
+import { createBladeSmear } from './voxel-rig-smear';
+import { createSecondaryRack } from './rig/secondary';
+import {
+  applyHurtPelvis, createPelvisAccum, flushPelvis, resetPelvisAccum, rigScaleFor,
+} from './rig/apply';
+import { createSinkLedger } from './rig/sink-ledger';
+import { createLowerOwnerState, observedLowerOwner } from './rig/lower-owner';
+import { createLowerClock, createLowerMotion } from './rig/lower-motion';
+import { createOverlayState, createOverlayStage } from './rig/overlay-stage';
+import type { BalanceState } from './rig/overlay-stage';
+import { createLowerStage } from './rig/lower-stage';
+import { createSpineState } from './rig/spine-state';
+import { createSpineStage } from './rig/spine-stage';
+import { createCombatStage } from './rig/combat-stage';
+import { createCombatStageState, createHandState } from './rig/combat-state';
+import { HIP_ORDER, SHOULDER_ORDER } from './rig/orders';
+import { createMaterialBridge } from './rig/material-fx';
+import type { HandState } from './rig/combat-state';
+import { createBeardSolver } from './rig/secondary-beard';
+import { createStageRecorder } from './anim-stages';
+import { createBasePose, type PostureBase } from './rig-base';
 import type { StretchConfig, StretchPose } from './limb-stretch';
-import { autoSegBlend, blendSwingPose, segEase, solveSwingPose } from './swing-pose';
-import type { SwingPose } from './swing-pose';
-import { beardAvoidAt, createBeardState, solveBeard } from './beard';
-import type { BeardState } from './beard';
-import {
-  buildMurlocBelly, buildMurlocDorsalFin, buildMurlocFoot, buildMurlocHand, buildMurlocHead,
-  buildMurlocHip, buildMurlocShoulderFin, buildMurlocTail, MURLOC_HEAD_SPIN, MURLOC_POSTURE,
-} from './murloc-parts';
-import {
-  buildSentinelFoot, buildSentinelHand, buildSentinelHead, buildSentinelTorso,
-} from './sentinel-parts';
 
-export type VoxelRig = {
-  group: THREE.Group;
-  /** 步态、握持、朝向与受击完全由 Core 状态驱动；frameDt 仅用于表现层惯性倾斜的平滑。
-   *  channeling = 法杖是否正在引导奥术飞弹（v7c #12），用于叠加举杖 / 法球发光姿态。
-   *  coreTime = Core 的 world.time（可选）：落地缓冲脉冲用它计时，暂停 / 时间缩放 / 单步
-   *  都与逻辑同步；不传时（单测）退化为按 frameDt 累加的本地时间。 */
-  update(
-    c: CharacterState, combat: CombatState, hurt: HurtState, frameDt: number,
-    channeling?: boolean, coreTime?: number, link?: LinkState,
-    turn?: TurnInPlaceState,
-  ): void;
-  /** 表现层诊断读数（弧度），供实验台观测，不进入 Core / 快照。 */
-  lean(): { forward: number; side: number };
-  /** v8c：跳跃 / 落地缓冲脉冲的实时读数（纯表现，不进 Core）。 */
-  landing(): {
-    /** 当前脉冲强度 0..1（0 = 无缓冲） */
-    pulse: number;
-    /** 剩余时长（秒） */
-    remaining: number;
-    kind: 'none' | 'land' | 'jump';
-    /** 触发落地时读到的落地前垂直速度（m/s，负 = 下落） */
-    impactVy: number;
-  };
-  /** v9s.55：本帧待机斜跨站姿读数（权重 / 前脚 / 下沉 / 侧移）。 */
-  idleStance(): { weight: number; frontLeft: boolean; sink: number; shift: number };
-  /** v8c：攻击姿态混合系数 0..1（0 = 完全由步态 / 静止基准接管）。 */
-  attackBlend(): number;
-  /** v8d：两个下半身权重与本帧攻击等效驱动读数，供验收「权重是否真的生效」。 */
-  attackWeights(): {
-    gaitScale: number;
-    attackLegWeight: number;
-    /** 本帧喂给 solveGait 的等效速度（>0 才会解算出姿态，Core 锁速时为 0 是旧 bug） */
-    driveSpeed: number;
-    /** 本帧喂给 solveGait 的相位 */
-    stridePhase: number;
-    /** v9s.41：本段跨步的起始相位（连段时接上一段停下的相位）/ 单调步序（奇偶决定哪条腿领先） */
-    strideBase: number;
-    stepIndex: number;
-  };
-  /** v8f：本帧分层受击姿态的诊断读数（不进 Core / 快照）。 */
-  hurt(): HurtPose;
-  /** v8g：本帧足部 IK 锚定读数（是否生效 / 权重 / 钳制数 / 钉地残差）。 */
-  ik(): IKDiagnostics;
-  /** v9s.22：本帧四肢 squash & stretch 读数（1 = 原长），含命中脉冲强度。 */
-  stretch(): StretchPose & { impact: number };
-  /** v9s.22：副手握持读数（目标距离 / 实际采用的握点位置 / 解出的角度），调试用。 */
-  gripDebug(): {
-    active: boolean; dist: number; gy: number; pitch: number; joint: number;
-    /** v9s.24：本帧实际生效的握持权重（1 = 握死，<1 = 够不到而虚握） */
-    grip: number;
-  };
-  /**
-   * v9s.24：武器相对手的自由度读数（腕部滞后角）。
-   * 验收「剑不再焊在前臂延长线上」：快速挥击时 wristPitch 应明显非零并在收势时反向。
-   */
-  weaponDebug(): { wristPitch: number; wristTwist: number };
-  /**
-   * v9s.23：本帧挥击姿态读数（段号 / 段类型 / 躯干三轴 / 两肩位置）。
-   * 供验收「段 1 从右到左、段 2 从左到右、段 3 举顶下劈」与「肩真的在动」。
-   */
-  swingDebug(): {
-    seg: number;
-    kind: string;
-    /** v9s.28：本段的主挥手（双持段 2 是左手）。验收扫角必须按这只手取刃身。 */
-    lead: 'R' | 'L';
-    yaw: number;
-    /** v9s.26：整体带转 / 整圈旋转 / 两者之和（= root.rotation.y） */
-    rootYaw: number;
-    spinYaw: number;
-    rootTurn: number;
-    pitch: number;
-    roll: number;
-    strike: number;
-    /**
-     * v9s.55：战斗姿态权重 0..1。剑身三通道（仰角 / 外撇 / 滚转）与整体带转都按它
-     * 缩放，所以「过渡帧」量出来的刃身角度是混合值 —— 测稳态幅度要先按它筛帧。
-     */
-    poseW: number;
-    /** v9s.29：刃面滚转（主/副）与刃身外撇（主/副），验收「刃口是否迎着挥击方向」 */
-    bladeTwist: number;
-    bladeTwistOff: number;
-    bladeYaw: number;
-    bladeYawOff: number;
-    shoulderL: { x: number; y: number; z: number };
-    shoulderR: { x: number; y: number; z: number };
-  };
-  /**
-   * v9s.32：当前武器的持械待机姿态读数（权重 / 双臂偏移 / 躯干扭转 / 刀身仰角）。
-   * 供 clip-lab 与自动化验收确认「换武器后上半身真的换了」。
-   */
-  stanceDebug(): {
-    weapon: WeaponId;
-    weight: number;
-    armL: { pitch: number; yaw: number; roll: number; elbow: number };
-    armR: { pitch: number; yaw: number; roll: number; elbow: number };
-    torsoYaw: number;
-    torsoPitch: number;
-    bladePitchDeg: number;
-    bladePitchOffDeg: number;
-    armSwing: number;
-  };
-  /**
-   * v9s.28：clip-lab 专用 —— 把剪辑时间轴固定到 t（0..1），绕过 `swingCurve(progress)`。
-   * 传 null 恢复正常映射。正常游玩不会被调用。
-   */
-  setClipT(t: number | null): void;
-  /** 下盘相对身体的连续偏航（v8b），供验收「引导/后退时跨朝向不跳变」。 */
-  hipYaw(): number;  /** v9n：停步收相进度（-1 = 未接管）与本帧双腿姿态，供浏览器验收过渡是否平滑。
-   *  v9o 追加 chestYaw / speed；v9q 追加 gaitSpeed（= velocity + 击退冲量，步态实际驱动）；
-   *  v9r 追加 stopDip（骨盆惯性下沉量，验收「骨盆跟着沉、脚不跟着沉」）。 */
-  /** v9s.33：动态平衡读数（COM / 捕获点 / 支撑余量 / 综合分）；未开启时为 null */
-  balanceDebug(): (BalanceResult & { shift?: number; latDeficit?: number; lateralFf?: number }) | null;
-  /** v9s.33：脊柱分段读数（腰 / 中间各级 / 胸 / 颈）；未开启时为 null */
-  spineDebug(): {
-    enabled: boolean; segments: number;
-    waistYaw: number; midYaw: number; chestYaw: number; totalYaw: number;
-    totalPitch: number; totalLean: number; neckPitch: number; leak: number;
-  } | null;
-  /**
-   * v9s.64：基础体态读数（root 局部坐标，单位 m）。
-   *
-   * 用来回答「这个姿势还站得住吗」——`reach` 是髋→脚的距离除以腿长，
-   * 两骨 IK 的可达上限就是 1.0；超过 1 说明腿已经被拉直，脚必然离地。
-   * `headY < hipY` 才是真的「头比屁股低」；`headY` 只是低了但 `headZ` 没变大，
-   * 读起来会是「缩脖子」而不是「探头」。
-   */
-  postureDebug(): {
-    enabled: boolean; pitch: number; waist: number;
-    hipY: number; headY: number; headZ: number; footY: number;
-    reachL: number; reachR: number; headLowY: number;
-  } | null;
-  /**
-   * v9s.34：躯干**总角**（腰 + 胸）。
-   * 脊柱分段后 `upper.rotation` 只剩腰段（42% 在 `chest`），需要总角一律走这里。
-   */
-  torsoTotal(): { yaw: number; pitch: number; lean: number };
-  gaitDebug(): {
-    stopT: number; hipYaw: number; chestYaw: number; speed: number; gaitSpeed: number;
-    /** v9p：停步惯性脉冲的前脚前伸量（rad）/ 身体前移量（m）/ 骨盆下沉量（m），未接管时为 0 */
-    stopStep: number; stopShift: number; stopDip: number;
-    /** v9s：停步偏差淡出系数（1=未消化，0=已归零）/ 原地转身踏步脉冲强度 */
-    stopYawFade: number; turnStep: number;
-    legLPitch: number; legLRoll: number; legRPitch: number; legRRoll: number;
-    /** v9s.33：腿部被真实步态接管的比例（0 = 攻击姿态，1 = 完全真实步态） */
-    legTakeover: number;
-    /**
-     * v9s.42：本帧真正喂给 solveGait 的相位（rad，未归一化，可能超出 0..TAU）。
-     * 手感面板用它画 sin 曲线 —— 读 Core 的 `gaitPhase` 不行：攻击时 Core 锁移速、
-     * 相位冻住，而这一段腿其实由 `attackGaitDrive` 的等效驱动在走。
-     */
-    phase: number;
-    /** v9s.43：本帧的换向驱动符号（−1..1）。稳态恒为 ±1；换向途中经过 0，
-     *  前后摆幅按 |该值| 淡出（0.16s 走完）。验收「换向不抽腿」直接读它。 */
-    dirF: number; dirR: number;
-    /** v9s.44：本帧下盘偏转目标（rad，相对身体）。hipYaw 是它的指数平滑结果。 */
-    hipYawTarget: number;
-    /** v9s.45：转身闸门状态 0..1（1 = 身体在转、下盘目标冻结）。验收「慢放不抖」读它。 */
-    spin: number;
-    /** v9s.55：待机斜跨（权重 / 前脚是否左 / 下沉 / 重心侧移 / 下半身偏转） */
-    idleW: number; idleFrontLeft: boolean; idleSink: number; idleShift: number;
-    idleHipYaw: number;
-    /** v9s.76：前掌折角（rad，正 = 脚尖下压 / 脚跟抬起）。验收 heel-toe roll 读它。 */
-    ballL: number; ballR: number;
-    /**
-     * v9s.76：两只脚（含鞋）的世界最低点 y。折角改的是几何，穿不穿地只能看这个 ——
-     * 截图里黑靴子在黑背景上根本分不出「脚尖入地 1cm」。正常值应 ≈ 0（±5mm）。
-     */
-    footMinYL: number; footMinYR: number;
-  };
-  /** 本帧 gait 速度投影用的世界朝向（= bodyYaw + hipYaw，即下盘实际朝向），
-   *  供验收「腿摆动方向」：投影基准必须与腿所在坐标系一致，否则非正前方时方向被歪。 */
-  gaitYaw(): number;
-  /** 箭（局部 +Z）在世界空间的单位方向，用于验收「弓箭朝正前方」。 */
-  arrowDirection(): { x: number; y: number; z: number };
-  /**
-   * v9s.22：当前武器「刃根 / 刃尖」的世界坐标，供挥击拖尾取样。
-   * 无刃武器（弓）或未装备时返回 null。
-   */
-  weaponBlade(): {
-    base: { x: number; y: number; z: number };
-    tip: { x: number; y: number; z: number };
-    /**
-     * v9s.29：刀身**宽面法线**（世界方向，= 刀身局部 X，因为模型「薄在 X」）。
-     *
-     * 用来量化「刃口在切、还是拿刀身侧面拍」：横扫时刃尖速度方向与这条法线
-     * 越接近垂直（点积≈0），说明刃口正对着运动方向。
-     */
-    normal: { x: number; y: number; z: number };
-  } | null;
-  /** 双持 / 剑盾：同时给出两只手的刃身（无刃或没模型的一侧为 null），供 clip 工具标注。 */
-  bladesWorld(): {
-    right: BladeGeom | null;
-    left: BladeGeom | null;
-  };
-  /**
-   * v9s.74：最近一帧的「层 × 通道」审计报告；探针未开启时为 null。
-   * 见 `anim-probe.ts`、`anim-layers.ts`（声明表）。
-   */
-  animProbe(): ProbeReport | null;
-  dispose(): void;
-};
+import type { SwingArm, SwingPose } from './swing-pose';
+import { createBeardState } from './beard';
+import type { BeardState } from './beard';
+
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+/** v9s.94：0..1 的 smoothstep（两端斜率为 0，接权重时不会「啪」地起停） */
+function smooth01(v: number): number {
+  const t = clamp(v, 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
 const EPS = 1e-6;
 
-type Limb = {
-  root: THREE.Group;
-  joint: THREE.Group;
-  hand: THREE.Group;
-  /**
-   * v9s.24：腕关节（hand 与武器挂点之间的一层）。
-   *
-   * 之前 hand 直接挂 mount，武器相对手只有 mount 俯仰一个量 → 「剑 = 前臂延长线」。
-   * 插这一层之后，肩 / 肘 / 腕三个串联自由度齐了，武器可以**滞后**于手。
-   * 腿没有腕，直接复用 hand（永远 identity，零开销）。
-   */
-  wrist: THREE.Group;
-  /** v9s.22：两段骨头的 mesh，供 squash & stretch 缩放 */
-  upperMesh: THREE.Mesh;
-  lowerMesh: THREE.Mesh;
-  /** 单段骨长（m），缩放后 root/joint 的 position 由它推导 */
-  segLen: number;
-};
-/** 腿额外带一个末端标记，供 IK 取世界锚点（小腿末端，不含鞋的视觉偏移）。 */
-type Leg = Limb & {
-  tip: THREE.Object3D;
-  ankle: THREE.Group;
-  /**
-   * v9s.76：前掌关节（ball）。脚掌拆成「后掌挂踝 / 前掌挂 ball」两段，
-   * ball.rx 一拧，前掌就绕脚掌中部转 —— 这就是 heel-toe roll 的枢轴。
-   * 蹼足 / 机械脚整只挂在踝上，ball 是空节点（读作「这一体型没有脚掌分段」）。
-   */
-  ball: THREE.Group;
-  /** 前掌长度（m，ball 枢轴 → 脚尖）。0 = 该体型没有分段，抬踝补偿也一并关掉。 */
-  toeLen: number;
-};
-
-/** v9s.29：一条刃身的几何读数（供拖尾 / clip 工具 / 验收）。 */
-export type BladeGeom = {
-  base: { x: number; y: number; z: number };
-  tip: { x: number; y: number; z: number };
-  /** 宽面法线（世界） */
-  normal: { x: number; y: number; z: number };
-};
-
-type WeaponParts = {
-  right: THREE.Object3D;
-  left: THREE.Object3D;
-  orb?: THREE.Mesh;
-  arrow?: THREE.Group;
-  drawString?: THREE.Mesh;
-};
-
-import {
-  makeArrow, makeBow, makeBox, makeGreatsword, makeShield, makeStaff, makeSword, group,
-} from './rig-parts';
+// ==========================================================================
+// [1/9] 契约与工具 —— 类型实体在 voxel-rig-types.ts，这里只 re-export + 小工具
+//        本段只剩 clamp / smooth01 / EPS
+// ==========================================================================
 
 
 /**
@@ -344,9 +213,9 @@ import {
  * 朝向三段分离（程序动画）：
  *   root.rotation.y = bodyYaw      （由 three-scene 设置，身体平滑朝向）
  *   pelvis.position  = 髋部高度 + 重心 / 后坐 / 下沉 / 步态起伏（上下半身共享）
- *   lower.rotation.y = hipYaw      （下盘绕髋连续带转，可侧移 / 后退）
+ *   lower.rotation.y = motion.hipYaw      （下盘绕髋连续带转，可侧移 / 后退）
  *   upper            = 绕腰倾斜 / 侧倾 / 扭转 + 攻击旋身
- *   headPivot        = headYaw - bodyYaw - 旋身  （头先于身体转向目标）
+ *   headPivot        = spineS.headYaw - bodyYaw - 旋身  （头先于身体转向目标）
  */
 export function createVoxelRig(
   v: VoxelConfig,
@@ -361,12 +230,47 @@ export function createVoxelRig(
   /** v8g：足部 IK 配置。省略时默认关闭（旧 FK 姿态，供单测 A/B 对照），
    *  线上由 three-scene 传入 view.ik 开启。 */
   ikCfg?: IKViewConfig,
-  /** v9a：派生招举盾前撞姿态参数。省略时用内置缺省值（单测不传也安全）。 */
+  /**
+   * v9a：派生招举盾前撞姿态参数。
+   *
+   * v0.9.346：**骨架构造函数已不消费它**——派生招的粒子 / 光环（`chargeColor` /
+   * `ringRadius` / `fxDuration`）由 `scene-burst-fx` 直接读 `view.links`，从不经过骨架。
+   * 参数保留只为不动 15 个位置参数（131 处调用点全是位置实参，删中间一个会整体错位）。
+   * 新增调用点不要传。
+   */
   linkCfg?: LinkViewConfig,
   /** v9s.24：腕部滞后。省略时整层关闭 = 与 v9s.23 逐帧一致（单测 / A/B 用）。 */
   wristCfg?: WeaponWristViewConfig,
   /** v9s.33：动态平衡量化 / 自动配重。省略 = 关闭，读数恒为空（单测 A/B 用）。 */
   balanceCfg?: BalanceViewConfig,
+  /**
+   * v9s.170 · 武器档案（`core.combat.weapons[id].traits` 派生）。
+   *
+   * 表现层此前按 `weapon === 'greatsword' / 'bow'` 分支决定步幅、沉肩、握持质量、
+   * 副手接管、蓄力姿态。现在统一读这张表：**加武器不改 TS**。
+   * 省略时全部回落 `DEFAULT_WEAPON_TRAITS`（近战 / 有刃 / 无盾 / 不镜像副手），
+   * 线上由 `three-scene` 传真实表；单测要测某把武器的性格时显式传。
+   */
+  weaponTraits?: Record<string, WeaponTraits>,
+  /**
+   * v0.9.286 · 角色个性站姿（覆盖 `BASE_POSE` 的零点）。
+   *
+   * 省略 = 标准人，且**逐位等价**（加法对 `+0` 恒等），所以老调用方不受影响。
+   * 只对下游用 `+=` 写的通道有效；`upper.*` / `chest.*` 被 `3.0 split` 每帧重摊
+   * （`derive`），写了也会被抹掉 —— 躯干个性要走 `TorsoPose` 的基准，不是这张表。
+   * 详见 `rig-base.ts` 的 `PostureBase` 与 [`pose-frames.md`](../../docs/systems/pose-frames.md) §4。
+   */
+  postureBase?: PostureBase,
+  /**
+   * v0.9.326 · 视图侧的**每把武器**数据（`view.weapons[id]`，来自 `config/view/weapons/`）。
+   *
+   * 与 `core.combat.weapons[id]` 的分工：那边是判定 / 手感，Core 读；这边是外观 / 装配，
+   * 只有表现层读。目前只承载挂点覆盖（`mount`），但目录已经按「一把武器一片」建好，
+   * 以后加刀光 / 腕参数不用再动签名。
+   *
+   * 省略 = 全部走语义基准 —— 五把现有武器都不需要写覆盖，所以单测不传也等价。
+   */
+  weaponView?: Record<string, WeaponViewEntry | undefined>,
 ): VoxelRig {
   const ikConfig: IKViewConfig = ikCfg ?? {
     enabled: false, weight: 0, attackScale: 1, maxCorrectionDeg: 70,
@@ -374,10 +278,6 @@ export function createVoxelRig(
   const wristView: WeaponWristViewConfig = wristCfg ?? {
     enabled: false, lag: 0.022, maxAngle: 0.62, rate: 26,
     twistLag: 0.018, maxTwist: 0.45, runDrag: 0,
-  };
-  const linkView: LinkViewConfig = linkCfg ?? {
-    chargeColor: '#7fd4ff', ringRadius: 1.25, fxDuration: 0.42,
-    leanDeg: 16, shieldPitchDeg: 42, pelvisReach: 0.12,
   };
   // v9s.22：老调用方（单测里手工构造的 config）可能没有 stretch 段，缺省为关闭，
   // 保证「不传 = 旧姿态逐字节一致」。
@@ -392,441 +292,42 @@ export function createVoxelRig(
     shoulderIn: 0.03, segBlend: 0.1,
     weaponScale: { greatsword: 1, 'sword-shield': 0.62, 'dual-swords': 0.55 },
   };
-  // ---- v8f 合理骨架层级：共享骨盆 → 上 / 下半身分离 ----
-  // 旧结构里 lower 与上半身组都直接挂在 root（原点 = 脚底），于是上半身 rotation.x 是
-  // 「整个人绕脚底刚性倾倒」，腿完全不动 —— 用户反馈的「脚底锚定身体倾斜」。
-  // 新结构把 pelvis 放在髋部高度（legLen），上下半身都是它的子节点：
-  //   upper.rotation 绕腰（腰椎）→ 受击 / 前倾只动上半身，不再掀翻整个人
-  //   lower.rotation  绕髋       → 下盘带转不把脚从地面甩出去
-  //   pelvis.position            → 屁股后坐 / 重心偏离 / 下沉 / 步态起伏，上下半身自动联动
-  // 所有子节点的 y 坐标都改成「相对骨盆」，因此净视觉位置与旧版完全一致，
-  // three-scene 的翻滚枢轴（rollPivot）也不需要改。节点命名供测试按名查找，
-  // 不再依赖脆弱的 children[0]/children[1] 下标。
-  const root = group();
-  const pelvis = group();
-  pelvis.name = 'pelvis';
-  pelvis.position.y = v.legLength;
-  root.add(pelvis);
-  const lower = group();   // 下半身：两腿
-  lower.name = 'lower';
-  const upper = group();  // 上半身：躯干 + 头 + 手臂（绕腰）
-  upper.name = 'upper';
-  pelvis.add(lower);
-  pelvis.add(upper);
-
-  const H = v.headSize;
-  // v9s.52：造型特征（可选）。所有相关改动都乘一个「默认 1」的比例或走 `if (style)` 分支，
-  // 保证不传 style 时几何 / 逐帧姿态与旧版逐字节一致（全部既有快照测试因此不用改）。
-  const style = v.style;
-  const headScale = style?.headScale && style.headScale > 0 ? style.headScale : 1;
-  const HS = H * headScale;            // 视觉头边长（headScale = 1 时数值与 H 相同）
-  const beardLen = Math.max(0, style?.beard ?? 0);
-  const hunch = Math.max(0, style?.hunch ?? 0);
-  /**
-   * v9s.64 · 基础体态（可选）。与 hunch 同属「静态基准」，但可组合：
-   * pitch（躯干总前倾）/ waist（拆分后再折腰）/ headLift / headReach / neckDrop /
-   * pelvisLift / pelvisDrop / pelvisBack。叠加顺序见 `CharacterPosture` 注释。
-   *
-   * 鱼人不带 `style.posture` —— 它的体态来自 `MURLOC_POSTURE`（造型自带，
-   * 因为和头 / 鳍 / 腿长是配套的），这样码头那三只杂兵也是同样的爬姿。
-   */
-  const posture = style?.posture ?? (style?.murloc ? MURLOC_POSTURE : undefined);
-  const posturePitch = (posture?.pitch ?? 0);
-  /** 腰部额外折角（拆分之后只加在腰段）—— 用来做「屁股高、背塌」的弧线。 */
-  const postureWaist = (posture?.waist ?? 0);
-  /**
-   * 体态前倾的总预算（弧度）。超过它，头就会插进地面、手臂够不到身前的目标 ——
-   * 实测 1.05（60°）时鱼人的吻部离地还有 4cm，再往上一步就穿地。
-   */
-  const POSTURE_MAX_TOTAL = posture?.maxTotal ?? 1.05;
-  /** 本帧真正吃进躯干的体态角（预算夹过之后）；拆分后的腰折也按这个比例走。 */
-  let postureAppliedPitch = 0;
-  let postureAppliedWaist = 0;
-  const kneeSink = Math.max(0, style?.kneeSink ?? 0);
-  const breathOn = !!style?.breath;
-  /**
-   * v9s.63 · 鱼人造型。
-   *
-   * 只换「头 / 手 / 脚 / 背鳍 / 尾」五处几何，骨架层级、IK、步态、挥击、断肢、
-   * 倒地物理**一行不改** —— 鱼人因此天生拥有全套动作与死亡表现。
-   * 为 false 时所有分支都不进，几何与逐帧姿态与旧版逐字节一致（既有快照不用改）。
-   */
-  const murloc = !!style?.murloc;
-  /** v9s.64 · 哨兵机：同样只换几何，骨架 / 动作 / 断肢全部复用。 */
-  const sentinel = !!style?.sentinel;
-  const legLen = v.legLength;
-  const armLen = v.armLength;
-  const t = v.limbThickness;
-  const bodyH = v.bodyHeight;
-  const bodyW = v.bodyWidth;
-  // 躯干深度跟随宽度：默认 0.46 宽 → 系数 1（与旧版逐字节一致，不传 style 的体型几何不变）；
-  // 更宽的体型同比例加厚，否则正面宽了、侧面还是一块薄板，反而更显扁。
-  const torsoD = 0.28 * clamp(bodyW / 0.46, 1, 1.4);
-
-  // ---- v9s.70 髋块 ----
-  // 挂在 `pelvis`（不是 `upper`）：它是「髋」这个位置本身的质量，腿和腰都从它长出去。
-  // 只在鱼人身上加 —— 直立体型的腰段只压 10~20°，缺口 2cm 以内，加了反而显胖。
-  const hipMesh = murloc ? buildMurlocHip(pelvis, HS, bodyW, torsoD, colors) : null;
-
-  // ---- v9s.33 脊柱分段 / v9s.72 脊柱链 ----
-  // 开启时：躯干按 `segments` 拆成 N 块，`upper` 承担腰段，最上面那块挂在 `chest` 下，
-  // 肩 / 头 / 背鳍都跟着 `chest`。同一份躯干总角按权重摊到 N 个关节（见 splitSpine），
-  // 世界朝向不变，但弯折从「一根棍」变成一条曲线 —— 每级折角 ≈ 总角 / N，
-  // 接头掀开的楔形缝按 sin(折角) 缩小，这才是 v9s.70 那些补块想盖住的东西的正解。
-  // 关闭时 chest 保持单位变换、躯干仍是单块，逐帧与旧版一致。
-  const spineCfg = animCfg.spine;
-  const spineOn = !!spineCfg?.enabled;
-  /** v9s.72：段数（2 = 旧的腰 / 胸两段；3 = 腰 / 下胸 / 上胸） */
-  const spineSegs = spineOn ? normalizeSegments(spineCfg!.segments) : 1;
-  /** 各关节高度（相对 pelvis，自下而上）；长度 = 段数 − 1 */
-  const spinePivotY: number[] = [];
-  for (let i = 0; i < spineSegs - 1; i++) {
-    const below = i === 0 ? 0 : spinePivotY[i - 1] / bodyH;
-    const want = spineCfg?.pivots?.[i] ?? [0.42, 0.72, 0.84][i] ?? 0.9;
-    spinePivotY.push(clamp(want, below + 0.05, 0.94) * bodyH);
-  }
-  /** 躯干顶（最上面那个关节）相对 pelvis 的高度：头 / 肩 / 背鳍的基准都从它算 */
-  const torsoTopY = spinePivotY.length ? spinePivotY[spinePivotY.length - 1] : 0;
-
-  // 关节链：upper（腰）→ spine1 → … → chest（上胸）。
-  // 未开启分段时 chest 是个 y=0 的空节点（一批老代码无条件按名字找 chest），
-  // 链退化成 upper 一段 —— 与 v9s.33 之前逐帧一致。
-  const spineJoints: THREE.Group[] = [upper];
-  {
-    let parent: THREE.Object3D = upper;
-    for (let i = 1; i < spineSegs; i++) {
-      const j = group();
-      j.name = i === spineSegs - 1 ? 'chest' : `spine${i}`;
-      j.position.y = spinePivotY[i - 1] - (i >= 2 ? spinePivotY[i - 2] : 0);
-      parent.add(j);
-      parent = j;
-      spineJoints.push(j);
-    }
-    if (!spineOn) {
-      const j = group();
-      j.name = 'chest';
-      upper.add(j);
-      spineJoints.push(j);
-    }
-  }
-  const chest = spineJoints[spineJoints.length - 1];
-  const torsoRoot = spineOn ? chest : upper;
-
-  /** 每段方块的几何（squash&stretch 要按段各自缩放，不能只认第一块和最后一块） */
-  const spineMesh: THREE.Mesh[] = [];
-  /** 每段方块的高度（含向上加长的那一截） */
-  const spineBoxH: number[] = [];
-  if (spineOn) {
-    for (let i = 0; i < spineSegs; i++) {
-      const base = i === 0 ? 0 : spinePivotY[i - 1];
-      const top = i === spineSegs - 1 ? bodyH : spinePivotY[i];
-      const h = Math.max(0.05, top - base);
-      // 每段顶面往上多长一截，藏进**更宽**的上一段里（每级 +4mm）——
-      // 弯折时背面掀开的楔形缝靠这一截填住，而上一段比下一段宽，接缝就被盖住。
-      // v9s.70 只在腰 / 胸之间做过这件事，v9s.72 把它推广到每一级。
-      const pad = murloc && i < spineSegs - 1 ? Math.min(0.06, h * 0.3) : 0;
-      const mesh = makeBox(bodyW + i * 0.004, h + pad, torsoD + i * 0.004, colors.body);
-      // 名字保持 `torsoLower` / `torsoUpper`：胡子避让、受击染色、体型断言都按名字找
-      mesh.name = i === 0 ? 'torsoLower' : (i === spineSegs - 1 ? 'torsoUpper' : `torsoMid${i}`);
-      mesh.position.y = (h + pad) / 2;
-      spineJoints[i].add(mesh);
-      spineMesh.push(mesh);
-      spineBoxH.push(h + pad);
-    }
-  } else {
-    const mesh = makeBox(bodyW, bodyH, torsoD, colors.body);
-    mesh.name = 'torso';
-    mesh.position.y = bodyH / 2;                 // 相对骨盆
-    upper.add(mesh);
-    spineMesh.push(mesh);
-    spineBoxH.push(bodyH);
-  }
-  const torso = spineMesh[0];
-  const chestMesh: THREE.Mesh | null = spineOn ? spineMesh[spineMesh.length - 1] : null;
-
-  /** v9s.72：俯仰 / 侧倾沿链的权重（和恒为 1，所以总角一分不改） */
-  const spineShare = spineOn
-    ? spineWeights(spineSegs, spineCfg!.waist ?? 1, spineCfg!.chest ?? 0)
-    : [1];
-  /** v9s.72：偏航的累计曲线（各级的「朝到哪」，末项恒为 1） */
-  const spineCumul = spineOn ? spineYawCurve(spineSegs, spineCfg!.chainBlend ?? 0.58) : [1];
-
-  // 头部独立枢轴：绕脖子旋转，实现「头先于身体转向目标方向」
-  const headPivot = group();
-  headPivot.name = 'headPivot';                    // 供测试按名查找（不依赖 children 下标）
-  // v9s.18：先转头（yaw）再点头（pitch）—— 顺序反了的话，头转到侧面时
-  // 俯仰会绕世界 X 轴，看起来像在歪头。
-  headPivot.rotation.order = 'YXZ';
-  // 头部枢轴 = 躯干高度（配置值按标准体型写的 0.4）。瘦高体型躯干只有 0.24，
-  // 直接沿用会让头飘在躯干上方 16cm，所以按 bodyHeight 夹一下。
-  //
-  // v9s.65：鱼人的枢轴要再往上抬到**颅骨中心**。鱼人的头比身体还横，绕脖子转时
-  // 整颗头像锤子一样甩出去 —— 待机盯人时读作「疯狂转头」。抬高的同时
-  // `buildMurlocHead` 会把几何下移同样的量，净效果是「位置不变、旋转中心变了」。
-  headPivot.position.y = Math.min(ori.headPivotHeight, bodyH) - torsoTopY;
-  /** 颈根基准高度：posture.neckDrop 从这里往下压（每帧按绝对值写，不累加）。 */
-  const headPivotBaseY = headPivot.position.y;
-  torsoRoot.add(headPivot);
+  // ==========================================================================
+  // [2/9] 骨架装配 —— 已抽到 voxel-rig-skeleton.ts（纯构造，无逐帧状态）
+  //       改造型 / 加零件 / 调层级去那个文件；这里只创建姿态缓冲 + 解构节点表。
+  // ==========================================================================
 
   /**
-   * v9s.65 · 鱼人的 **yaw 节点**：转头绕颅骨中心，俯仰仍绕脖子。
+   * v9s.159 · 姿态缓冲。`pelvis / lower / upper / chest / headPivot` 的
+   * `position / rotation / quaternion` 写进这里，帧内一次 `pose.commit()` 落到真实节点。
    *
-   * 为什么分两层：鱼人的头比身体还横，绕脖子做 yaw 时整颗头像锤子一样甩出去 ——
-   * 待机盯人读作「疯狂转头」。但**俯仰不能一起搬家**：抬到颅中心后，同样的抬头角
-   * 不再带来「头向后仰」的位移，脸会直接扎到地上（实测头低了 25cm、前伸 25cm）。
-   *
-   * 所以：外层 `headPivot` 继续管 pitch（绕脖子，位移语义不变），
-   * 内层 `headYawNode` 管 yaw（绕颅中心，只有朝向变化、头不位移）。
-   * 几何在 `buildMurlocHead` 里下移 `MURLOC_HEAD_SPIN`，与节点抬高抵消。
+   * 为什么这五个：它们是「层直接写」的全部落点（`update()` 里的 `+=` 几乎都打在
+   * 这五个节点上）。旋转内部存四元数，`rotation.x/y/z` 是兼容视图（读时用缓存、
+   * 写时重组），所以 20 多层一行不改。读世界矩阵之前要 commit —— 见模块注释。
    */
-  const headYawNode = murloc ? group() : null;
-  const headYawTarget: THREE.Object3D = headYawNode ?? headPivot;
-  if (headYawNode) {
-    headYawNode.name = 'headYaw';
-    headYawNode.position.y = MURLOC_HEAD_SPIN * HS;
-    headPivot.add(headYawNode);
-  }
+  const pose = createPoseBuffer();
+  const sk = buildSkeleton({ v, colors, animCfg, ori, pose });
+  const {
+    root, pelvis, lower, upper, chest, headPivot, headPivotBaseY,
+    legR, legL, armR, armL,
+    torso, backMount, hipMountR, hipMountL,
+    HS, legLen, armLen, hunch, kneeSink,
+    style, posture, sentinel, frog, breathOn, posturePitch, postureWaist, POSTURE_MAX_TOTAL,
+    spineCfg, spineOn, spineSegs, spineJoints,
+    spineMesh, spineShare, spineCumul,
+    beardPivots, hasBeard, fitLowerLeg,
+  } = sk;
 
-  if (murloc) {
-    // 鱼头：一整块方颅 + 两颗凸眼 + 横裂嘴 + 头冠鳍 + 鳃（`murloc-parts` 里全是比例值）
-    buildMurlocHead(headYawTarget, HS, colors);
-  } else if (sentinel) {
-    // 机器头：方颅 + 护檐 + 单只灯眼 + 天线 + 后脑外露导线
-    buildSentinelHead(headPivot, HS, colors);
-  } else {
-    const head = makeBox(HS, HS, HS, colors.head);
-    head.position.y = HS / 2;
-    headPivot.add(head);
-
-    // 眼睛：贴在 +Z 面，跟随头部枢轴，用于验收「面朝向」是否正确
-    const eyeMat = new THREE.MeshLambertMaterial({ color: '#1b2733' });
-    for (const sx of [-1, 1]) {
-      const eye = new THREE.Mesh(
-        new THREE.BoxGeometry(0.06 * headScale, 0.07 * headScale, 0.02 * headScale), eyeMat,
-      );
-      eye.position.set(
-        sx * 0.09 * headScale, (H / 2 + 0.03) * headScale, (H / 2 + 0.011) * headScale,
-      );
-      headPivot.add(eye);
-    }
-  }
-
-  // ---- v9s.52 造型特征：地中海发型 / 长白胡子（盒数刻意压到 6 个） ----
-  // 「抓特征」而不是「堆细节」：头顶一圈留白 + 两侧一片鬓角 = 一眼读出地中海；
-  // 胡子只用 3 节锥形盒，靠物理摆动而不是分节数量传达「长」。
-  const beardPivots: THREE.Object3D[] = [];
-  let beardState: BeardState | null = null;
-  /** v9s.54：避让计算复用的临时向量（每帧 2 次，不在热路径里 new） */
-  const beardTmp = new THREE.Vector3();
-  if (style?.balding) {
-    const hairColor = style.hairColor ?? '#e8e8e8';
-    // 头发面全是背光面（后脑 / 侧后），纯 Lambert 在暗场景里会读成「灰帽子」而不是白发，
-    // 给一点自发光把明度托住 —— 白发在阴影里也是白的。
-    const hairMat = new THREE.MeshLambertMaterial({
-      color: hairColor, emissive: hairColor, emissiveIntensity: 0.55,
-    });
-    const addHair = (w: number, h: number, d: number, x: number, y: number, z: number): void => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), hairMat);
-      m.position.set(x, y, z);
-      headPivot.add(m);
-    };
-    // v9s.53：一个盒子「穿三面」替代原来的 4 片（两鬓 / 后脑 / 顶后半圈）。
-    // 盒体比头略宽（左右各露 ~1cm）、后侧露 ~1cm、前面收在头内 —— 左、右、后三个面
-    // 都有头发、正面和头顶留白 = 地中海；连成一体后拼接缝消失，还少 3 个 mesh。
-    // 盒体比头略宽（左右各露 pad）、后侧也露 pad、前面收在头内 —— 左、右、后三个面
-    // 都有头发、正面和头顶留白 = 地中海；连成一体后拼接缝消失，还少 3 个 mesh。
-    // 深度/中心必须让后表面真的超出头的背面（旧版 4 片用 -(HS/2 + 0.004) 就是这原因），
-    // 否则后脑整片被头挡住，只剩正面两条白边 —— 实测背面看是纯肤色。
-    const pad = HS * 0.075;
-    const hairCap = new THREE.Mesh(
-      new THREE.BoxGeometry(HS + pad * 2, HS * 0.66, HS * 0.84 + pad), hairMat,
-    );
-    hairCap.name = 'hairCap';
-    hairCap.position.set(0, HS * 0.47, -HS * 0.08 - pad / 2);
-    headPivot.add(hairCap);
-    // 白眉：两个薄片，比眼睛高一点、宽一点 —— 方块脸靠这一笔才有「老」
-    for (const sx of [-1, 1]) {
-      addHair(HS * 0.28, HS * 0.05, HS * 0.03, sx * HS * 0.20, HS * 0.655, HS / 2 + 0.006);
-    }
-  }
-  // 驼背时头会前伸、抬头补偿，头底和肩线之间会裂一道缝 —— 补一小块「脖子」。
-  // 只在 hunch > 0 时创建，默认体型盒子数不变。
-  if (hunch > 0) {
-    const neck = makeBox(HS * 0.46, HS * 0.30, HS * 0.46, colors.head);
-    neck.position.set(0, -HS * 0.12, -HS * 0.04);
-    headPivot.add(neck);
-  }
-  if (beardLen > 0) {
-    const beardColor = style?.beardColor ?? '#f2f2f2';
-    const beardMat = new THREE.MeshLambertMaterial({
-      color: beardColor, emissive: beardColor, emissiveIntensity: 0.42,
-    });
-    const segLen = beardLen / 3;
-    let parent: THREE.Object3D = headPivot;
-    for (let i = 0; i < 3; i++) {
-      const pivot = group();
-      pivot.name = `beard${i}`;
-      // 第 1 节挂在下巴（头底前缘）；后面每节挂在上一节末端。
-      // z 不能只贴着脸：躯干半深 0.14，胡子若挂在 0.10 会整条埋进胸腔里（实测就是「看不见」）。
-      pivot.position.set(0, i === 0 ? HS * 0.02 : -segLen, i === 0 ? Math.max(HS * 0.5, torsoD / 2 + 0.025) : 0);
-      parent.add(pivot);
-      const w = HS * [0.52, 0.42, 0.28][i];
-      const seg = new THREE.Mesh(
-        new THREE.BoxGeometry(w, segLen * 1.06, HS * (0.20 - i * 0.04)), beardMat,
-      );
-      seg.position.y = -segLen / 2;
-      pivot.add(seg);
-      beardPivots.push(pivot);
-      parent = pivot;
-    }
-    beardState = createBeardState();
-  }
-
-  const makeLeg = (sx: number): Leg => {
-    const hip = group();
-    hip.name = sx < 0 ? 'hipL' : 'hipR';
-    // v8g：IK 要求「先绕 Z 侧摆、再绕 X 俯仰」共面（R = Rz(roll)·Rx(pitch)）。
-    // THREE 默认 XYZ 是 Rx·Rz，roll≠0 时两骨不共面、余弦定理无解析解；
-    // 改成 ZYX 后 forwardKinematics / solveTwoBoneIK 与真实骨架逐项对应。
-    hip.rotation.order = 'ZYX';
-    hip.position.set(sx * (bodyW / 2 - t / 2), 0, 0); // 相对骨盆：髋骨在腰下原点
-    lower.add(hip);
-
-    const thigh = makeBox(t, legLen / 2, t, colors.limb);
-    thigh.position.y = -legLen / 4;
-    hip.add(thigh);
-
-    const knee = group();
-    // v9s.77：膝 / 末端带左右后缀。截图机位（`shot-cam.ts`）要按名跟随
-    // 「左膝」「左脚末端」这类单个关节，两只腿同名就只能拿到左腿。
-    knee.name = sx < 0 ? 'kneeL' : 'kneeR';
-    knee.position.y = -legLen / 2;
-    hip.add(knee);
-
-    const shin = makeBox(t, legLen / 2, t, colors.limb);
-    shin.position.y = -legLen / 4;
-    knee.add(shin);
-
-    // v9s.66：踝关节。脚掌几何挂在它下面，于是足部 IK 反解完髋 / 膝之后，
-    // 可以把踝的朝向拧回 IK 之前（`lockModelRotation`）—— 否则脚掌跟着小腿转，
-    // 读作「脚在地上打滑 / 脚腕被掰」。默认 identity，脚锁不介入时与旧版逐帧一致。
-    const ankle = group();
-    ankle.name = sx < 0 ? 'ankleL' : 'ankleR';
-    ankle.position.y = -legLen / 2;
-    knee.add(ankle);
-
-    // v9s.76：前掌关节（ball）。脚掌几何从这里一分为二 —— 后掌挂踝、前掌挂 ball，
-    // ball.rx 就是「脚掌绕中部折」的枢轴，heel-toe roll 全靠它。
-    // 位置取脚掌长度的 60% 处（人脚跖趾关节大约就在这里），与几何切分点同源。
-    const footLen = t * 1.7;
-    const footCx = 0.045;
-    const ballZ = footCx - footLen / 2 + footLen * 0.6;
-    // 只有人形鞋分前后掌；蹼足 / 机械脚整只挂踝，toeLen = 0（抬踝补偿也一并关掉）
-    let toeLen = 0;
-    const ball = group();
-    ball.name = sx < 0 ? 'ballL' : 'ballR';
-    ball.position.set(0, 0, ballZ);
-    ankle.add(ball);
-
-    if (murloc) {
-      // 蹼足：脚掌前后拉到 0.26m（人形是 t×1.7≈0.18），压在同一踝高上。
-      // 整只挂踝 —— 蹼足没有鞋底折线，硬拆反而会在蹼膜上留一道缝。
-      buildMurlocFoot(ankle, t, 0, colors);
-    } else if (sentinel) {
-      // 机械脚：扁底板 + 两片前爪（比人脚宽，读作「站不稳但站得住」），同样整只挂踝
-      buildSentinelFoot(ankle, t * 3.4, colors, 0);
-    } else {
-      // 人形鞋：后掌（脚跟 → 脚掌中部）挂踝，前掌（中部 → 脚尖）挂 ball。
-      // 两段严丝合缝拼在同一条线上，ball.rx = 0 时与旧版整块鞋逐像素一致。
-      const shoeW = t * 1.15;
-      const shoeH = 0.07;
-      const heelLen = footLen * 0.6;
-      toeLen = footLen - heelLen;
-      const heel = makeBox(shoeW, shoeH, heelLen, colors.shoe);
-      heel.position.set(0, 0.035, footCx - footLen / 2 + heelLen / 2);
-      ankle.add(heel);
-
-      const toe = makeBox(shoeW, shoeH, toeLen, colors.shoe);
-      // 相对 ball 的局部坐标：y 与后掌同高（0.035），z 从枢轴往前半个掌长
-      toe.position.set(0, 0.035, toeLen / 2);
-      ball.add(toe);
-    }
-
-    // IK 末端锚点：踝点本身（不含鞋的视觉偏移），FK / IK 才能精确互为逆运算。
-    const tip = new THREE.Object3D();
-    tip.name = sx < 0 ? 'footTipL' : 'footTipR';
-    ankle.add(tip);
-
-    return {
-      root: hip, joint: knee, hand: ankle, wrist: ankle, tip, ankle, ball, toeLen,
-      upperMesh: thigh, lowerMesh: shin, segLen: legLen / 2,
-    };
-  };
-
-  const makeArm = (sx: number): Limb => {
-    const shoulder = group();
-    shoulder.name = sx < 0 ? 'shoulderL' : 'shoulderR';
-    // v9s.22 起用 ZYX（R = Rx·Ry·Rz）满足两骨 IK 的「roll 与 pitch 共面」假设。
-    //
-    // v9s.28 改成 YXZ（R = Ry·Rx·Rz）：**yaw = 0 时两者数学上完全等价**（都退化成
-    // Rx·Rz），pitch / roll 的既有调校逐帧不变；区别只在 yaw ≠ 0 时——
-    //   ZYX 先绕竖直轴转一根竖直向下的手臂 = 绕自身长轴自转（视觉上等于 roll），
-    //   所以 armYaw 一直是个「假通道」，实测 −1.4 → 0 只让刃身水平朝向变 25°。
-    //   YXZ 则是「自转 → 抬臂 → 最后水平摆」，yaw 才真正是肩的水平内收 / 外展。
-    // 这是双持两把剑「向两侧展开」的必要条件。
-    // 副作用：双手 IK 的目标点必须先把 yaw 逆旋转掉，见 applySecondaryGrip 的 probeAt。
-    shoulder.rotation.order = 'YXZ';
-    // 相对父节点：不开启脊柱分段时父节点就是 upper（y 相对骨盆）；
-    // 开启后父节点是 chest（枢轴在躯干顶 `torsoTopY`），要减掉这段高度。
-    shoulder.position.set(sx * (bodyW / 2 + t / 2), bodyH - 0.04 - torsoTopY, 0);
-    torsoRoot.add(shoulder);
-
-    const upperArm = makeBox(t, armLen / 2, t, colors.limb);
-    upperArm.position.y = -armLen / 4;
-    shoulder.add(upperArm);
-
-    const elbow = group();
-    elbow.name = 'elbow';
-    elbow.position.y = -armLen / 2;
-    shoulder.add(elbow);
-
-    const fore = makeBox(t, armLen / 2, t, colors.limb);
-    fore.position.y = -armLen / 4;
-    elbow.add(fore);
-
-    const hand = group();
-    hand.name = sx < 0 ? 'handL' : 'handR';
-    hand.position.y = -armLen / 2;
-    elbow.add(hand);
-
-    if (murloc) {
-      // 蹼掌：宽掌 + 三指 + 指间薄蹼；挂点与 palm 相同，握持 IK 的靶点不变
-      buildMurlocHand(hand, t, colors);
-    } else if (sentinel) {
-      // 夹钳：两片斜板 + 腕块，开口朝体外侧
-      buildSentinelHand(hand, t * 4.2, colors, sx < 0 ? -1 : 1);
-    } else {
-      const palm = makeBox(t * 1.1, 0.09, t * 1.1, colors.head);
-      palm.position.y = 0.045;
-      hand.add(palm);
-    }
-
-    // v9s.24：腕关节。默认 identity，所以「不给它写值」= 与旧版逐帧一致；
-    // 只有 applyWrist 会在攻击 / 快速摆臂时给它一个滞后角。
-    const wrist = group();
-    wrist.name = sx < 0 ? 'wristL' : 'wristR';
-    hand.add(wrist);
-
-    return {
-      root: shoulder, joint: elbow, hand, wrist,
-      upperMesh: upperArm, lowerMesh: fore, segLen: armLen / 2,
-    };
-  };
-
-  const legL = makeLeg(-1);
-  const legR = makeLeg(1);
-  const armL = makeArm(-1);
-  const armR = makeArm(1);
+  // ---- 逐帧状态（骨架构造期决定初值，之后由 update 推进）----
+  /** 胡子物理状态：构造期按造型决定是否存在，之后由 update 每帧推进。 */
+  let beardState: BeardState | null = hasBeard ? createBeardState() : null;
+  // v0.9.341：`postureAppliedPitch/Waist` 随 `3.0 spine` 搬进 `rig/spine-state.ts`。
+  /**
+   * 脊柱链反解的逐帧中间量：`solveTorso` 先算到它上面，再由包装 `.set()` 到关节。
+   * 预分配 —— 热路径每帧调用，每次 `new` 都是 GC 压力。
+   * 长度按最大段数分配，实际只用前 `spineSegs` 项。
+   */
+  const spineAngleBuf = new Float64Array(MAX_SPINE_SEGMENTS * 3);
 
   // ---- v9s.73 姿态增量层：攻击层接管哪些节点的旋转 ----
   // 顺序固定（快照按索引对应），腿不在内 —— 腿由步态 / 跨步 / IK 独占。
@@ -834,21 +335,296 @@ export function createVoxelRig(
   // 单独处理（见 blendCombatPose）。
   // 只含躯干：手臂 / 肘仍走逐轴欧拉混合。
   //
-  // 为什么不是所有节点（v9s.73 第一版试过）：`armR.root.rotation.order` 是 YXZ，
+  // 为什么不是所有节点（v9s.73 第一版试过）：`armL.root.rotation.order` 是 YXZ，
   // 抬臂到 −1.9 rad（−109°）时四元数→欧拉有两个等价解，Three 会挑到
   // `(x=−1.24, y=2.86, z=−3.01)` 那一支 —— 朝向一样，但下游全都按「rotation.x 是抬臂角」
   // 在读（剑身仰角反解、肩部 IK、举顶内收），一翻转就全错（实测剑身仰角 89° → 78°）。
   // 躯干没有这个问题：俯仰 / 偏航都在 ±1 rad 内，且体态是「个性」最该保留的地方。
-  const POSE_NODES: THREE.Object3D[] = [upper];
-  const PI_UPPER = 0;
-  /** 攻击前的基础姿势（步态 + 体态 + 持械站姿），增量层的「底」 */
-  const basePose = createPoseQuat(POSE_NODES);
-  /** 本帧攻击剪辑解出的绝对姿势 */
-  const attackPose = createPoseQuat(POSE_NODES);
-  /** 攻击基准姿势：剪辑作者写关键帧时的零点（只含持械站姿） */
-  const refPose = createPoseQuat(POSE_NODES);
-  /** `attackPose ⊗ refPose⁻¹`，每帧复用 */
-  const attackDelta = new Float32Array(POSE_NODES.length * 4);
+  // ==========================================================================
+  // [3/9] 姿态缓冲与探针 —— 写进缓冲、帧内一次 commit；探针 / 逐层快照 / 基准姿态
+  // ==========================================================================
+
+  /**
+   * 攻击剪辑的**零点**：剪辑作者写关键帧时站的「持械站姿」（`buildAttackReference` 每帧重建）。
+   *
+   * 三端里另外两端（`base` / 当前值）已经在 `anim/pose-blender.ts` 的
+   * `CombatBlendBase` 与 `framePose.torso` 里，这一端是场景知识（要读 `stance`
+   * 配置与 `torsoPose.base`），v0.9.342 起随 `2.0 combat` 搬进
+   * `rig/combat-state.ts` 的 `CombatStageState.refTorso`。
+   */
+
+  /**
+   * 本帧的**语义姿态**（`AnimPose`）—— 动画层与驱动层之间唯一的过境格式。
+   *
+   * 目前只有 `torso` 这一格接通：各层把「躯干该弯多少」写进 `framePose.torso`，
+   * `splitSpine()` 读它摊到骨骼。其余 15 个关节槽仍是 identity，它们不是「随手留的空」，
+   * 而是 `applyPose` 接管四肢那一步的填空位 —— 不填就是恒等旋转（**不是随机值**），
+   * 由 `resetPose` 在帧首保证。
+   *
+   * `torsoPose` 只是短名：39 处写入点写 `framePose.torso` 会让每行都长一截，
+   * 读起来像在强调「这是某对象的一个字段」，而这里的重点恰恰是「躯干角」。
+   */
+  /**
+   * 躯干**零点**：角色的个性体态（`CharacterPosture.pitch / waist`）搬到这里以后，
+   * 它不再是一层「叠在动态层之上的增量」，而是**坐标系的原点**：
+   *
+   *  - `1.0 reset` 把 `torso.x` 复位到这个值（不是 0）；
+   *  - 走路 / 挥砍 / 受击都写「相对它」的增量，因此个性在任何动作下都还在；
+   *  - 攻击层的 `q = base ⊗ delta`（`blendCombatPose`）天然把它保留在下面 —— 这是
+   *    它以前做不到的：那时 2.96 才把个性加起来，攻击期还得乘 `keep` 压掉一半。
+   *
+   * 构造期**夹一次**而不是每帧悄悄削：`POSTURE_MAX_TOTAL` 是「再深就啃地」的设计上限，
+   * 越界时告警（内容问题该在配置时暴露，而不是让运行时把作者写的角度改小）。
+   */
+  const torsoBasePitch = Math.min(posturePitch, POSTURE_MAX_TOTAL);
+  const torsoBaseWaist = postureWaist;
+  if (posture && posturePitch + postureWaist > POSTURE_MAX_TOTAL + 1e-9) {
+    const deg = (v: number): string => (v * 180 / Math.PI).toFixed(1);
+    console.warn(
+      `[posture] 个性体态 ${deg(posturePitch)}°+${deg(postureWaist)}° 超过预算 `
+      + `${deg(POSTURE_MAX_TOTAL)}°，俯仰夹到 ${deg(torsoBasePitch)}°：再深头会啃地`
+      + '（`CharacterPosture.maxTotal` 可放宽，但要先看 `postureDebug().headLowY`）。',
+    );
+  }
+  const framePose = createPose({ x: torsoBasePitch, waist: torsoBaseWaist });
+  const torsoPose = framePose.torso;
+  /**
+   * `3.0 spine` 那一层的共享可写状态（v0.9.341）。
+   *
+   * 为什么现在就要对象化：这一组量被 `2.x` 七层写、`3.x` 定稿、帧尾读数读 ——
+   * 裸 `let` 过不了文件边界，而「谁最后写」在裸 `let` 里只靠语句顺序表达。
+   */
+  const spineS = createSpineState();
+  /**
+   * 手臂语义槽的短名（`J.shoulderR` 每次写会多一截）。
+   *
+   * `shR` / `elR` 是**语义**（肩 / 肘相对父关节的朝向），不是骨骼 —— 骨骼只在
+   * `applyPose()` 里被写一次。命名刻意不复用 `armR.root`：两者在搬迁期同时存在，
+   * 长得像就会有人把语义值读成骨骼当前值。
+   */
+  const shR = framePose.joints[J.shoulderR];
+  const elR = framePose.joints[J.elbowR];
+  const shL = framePose.joints[J.shoulderL];
+  const elL = framePose.joints[J.elbowL];
+  /**
+   * 左手（腕）语义槽。v0.9.280 接通。
+   *
+   * 在此之前，手的朝向挂在骨骼的另一根节点上：骨架是 `hand → wrist`，`applyWrist`
+   * 写的是 `wrist`，而 `hand` 恒为 identity。现在腕角写进 `handL.q`，`wrist` 留 identity。
+   * 两根节点位置重合（`wrist.position` 是 0），所以 `hand·wrist` 的乘积**原样平移了一格**：
+   * 挂点 / 武器的世界变换逐位不变，只有手掌网格开始跟着腕角走（之前它不跟，是旧账）。
+   *
+   * 右手不进表：`handR` 目前**没有任何写入点**（腕角只给持械的左手），
+   * 接进来就是「每帧恒等」—— 一张会自己撒谎的表。等右手腕 / 手掌 IK 落地再进。
+   */
+  const hL = framePose.joints[J.handL];
+  /**
+   * 头的语义槽（旋转 + 位置）。
+   *
+   * 位置是**增量**：零 = 站姿（枢轴在 `headPivotBaseY`），前探 / 缩脖写正负米数，
+   * 基准由驱动层加（`posePosBase`）。与 `hips.p` 同一条口径。
+   *
+   * **旋转不按轴存**（2026-11-16 用户定：「舍弃掉头部的 yaw / pitch 旋转轴分离」）。
+   * 关节里只有一个「看向哪」的四元数；视线 yaw 与俯仰 pitch 是**来源**，
+   * 在本帧内各自累加，最后由 `putHead()` 一次构造出朝向。理由：
+   *  - 分轴存要把「哪一轴先写」写进约定（`YXZ` 的 x 与 y 并不独立），
+   *    谁在某段里插一笔就成了另一个姿态，而且只在两轴同时大时才看得出来；
+   *  - 头在这场戏里只有一件事：朝一个方向。方向是语义，轴是实现细节；
+   *  - 老代码已经踩过「把头当成可加的标量」，分轴存储等于把那个误读留住。
+   *
+   * 数值上与旧写法逐位相同（旧版就是 `rotation.y = …` 然后 `rotation.x = …`，同一顺序），
+   * 变的是模型：这两个数是来源，不是关节状态。
+   */
+  const hd = framePose.joints[J.head];
+  const hp = hd.p;
+  // v0.9.341：头的两个来源（`headYaw` / `headPitch`）搬进 `rig/spine-state.ts`。
+  const _headLook = new THREE.Euler(0, 0, 0, 'YXZ');
+  /**
+   * 把「看的方向」写进关节：`YXZ` 的 `(pitch, yaw, 0)` = 先摆头、再俯仰，
+   * 与骨架 `headPivot.rotation.order` 同一顺序。每次改完来源都要调它 ——
+   * `q` 才是权威，来源只是还没合成的草稿。
+   */
+  const putHead = (): void => {
+    hd.q.setFromEuler(_headLook.set(spineS.headPitch, spineS.headYaw, 0, 'YXZ'));
+    // `q` 被直接改写 → 欧拉缓存必须标脏，否则下一次有人 `jointEuler(hd)` 会拿到草稿。
+    invalidateEuler(hd);
+  };
+  /**
+   * v0.9.309 · 头的**世界朝向**落盘（roll 归零）。
+   *
+   * `putHead()` 写的是「相对父链的 YXZ」，本身没有 roll。但父链是前弯了 52° 的躯干：
+   * 头相对它转 24° 时，`Ry(35°+24°) · Rx(52°) · Ry(-24°)` 这类复合必然把头的「右」
+   * 轴从水平面里拽出来 —— 实测弓背体型转身时头歪 14~45°，随朝向变，正是用户报的
+   * 「转身时头带 roll」。
+   *
+   * 人的头是**由前庭稳住**的：身体怎么弯怎么转，头都保持水平。所以这里不做「少歪一点」，
+   * 而是先按原来源合成世界朝姿，把 roll 分量直接清零，再反解回局部 —— 头看向哪
+   * （世界 yaw / pitch）不变，歪没有了。受击甩头写的是 pitch / yaw，不受影响。
+   *
+   * 必须排在 `splitSpine()` 之后：它读的是各段**本帧最终**的角。
+   */
+  const _hq = new THREE.Quaternion();
+  const _hq2 = new THREE.Quaternion();
+  const _hq3 = new THREE.Quaternion();
+  const _he = new THREE.Euler(0, 0, 0, 'YXZ');
+  /**
+   * 复制一个节点的本帧旋转到 `_he`。
+   *
+   * **不能用 `q.setFromEuler(node.rotation)`** —— 姿态通道的 `rotation` 是代理，
+   * 只有 `x / y / z / order` 访问器，而 THREE 的 `setFromEuler` 读的是 `_x / _y / _z`，
+   * 拿到 `undefined` 就静默产出 NaN 四元数（头会直接贴回父链朝向，正是本次踩的坑）。
+   */
+  const _eulerOf = (o: { rotation: { x: number; y: number; z: number; order: THREE.EulerOrder } }): THREE.Euler =>
+    _he.set(o.rotation.x, o.rotation.y, o.rotation.z, o.rotation.order);
+  /**
+   * 头的世界朝向落盘（roll 归零），可选把**世界偏航**钉到 `targetYaw`。
+   *
+   * v0.9.365 · 两处修正：
+   *
+   * ① 父链**不含 `lower`**。头挂在 `headPivot ← chest ← spine1 ← upper ← pelvis`，
+   *    下盘是 `pelvis` 的另一个子节点。旧版把 `lower` 乘进来，roll 归零的解算基准
+   *    跟着下盘偏了（斜向 29°、纯侧移 50°），清 roll 时把 yaw 一起带歪
+   *    —— 这正是「腰转了、头补过头」的另一半来源。
+   *
+   * ② 加了 `targetYaw`（相对 root 的目标偏航）。roll 归零本身会改 yaw：父链有
+   *    侧倾 / 俯仰时，`Ry(y)Rx(p)Rz(0)` 的分解不保 yaw。清完 roll 再按目标补一次差、
+   *    重解一遍，头才真的朝 `c.headYaw`。不传就是旧行为（只清 roll）。
+   */
+  const putHeadLevel = (targetYaw?: number, targetRoll?: number): void => {
+    // 父链 = 骨盆 + 脊柱各段（本帧已落盘的分量）
+    _hq.setFromEuler(_eulerOf(pelvis));
+    for (let i = 0; i < spineJoints.length; i++) {
+      _hq2.setFromEuler(_eulerOf(spineJoints[i]));
+      _hq.multiply(_hq2);
+    }
+    /** 按当前 `headPitch/headYaw` 合成世界旋转，写入 `_he`（YXZ：z 是 roll） */
+    const compose = (): void => {
+      _hq2.setFromEuler(_he.set(spineS.headPitch, spineS.headYaw, 0, 'YXZ'));
+      _hq3.copy(_hq).multiply(_hq2);
+      _he.setFromQuaternion(_hq3, 'YXZ');
+    };
+    compose();
+    if (targetYaw !== undefined && Number.isFinite(targetYaw)) {
+      const d = Math.atan2(Math.sin(targetYaw - _he.y), Math.cos(targetYaw - _he.y));
+      if (Math.abs(d) > 1e-5) {
+        spineS.headYaw += d;
+        compose();
+      }
+    }
+    // 世界 YXZ 分解里 z 就是 roll。缺省清零 = 「头不歪」（v0.9.309 的弓背转身修复，
+    // yaw / pitch 原样保留）；传 `targetRoll` 时改成「跟到那个角度看」——
+    // v0.9.382 用它让头随身体侧倾跟一部分（全锁水平会读作「探肩偷听」）。
+    // v0.9.382 · 缺省值从「死锁水平」改成「跟身体侧倾的一部分」。
+    //
+    // 全锁水平在静态站姿下没问题，但过弯时躯干已经倒了 10°、腿也斜了，头还端得笔直
+    // —— 用户 2026-11-20 报的「像在探肩偷听」。跟随目标只取**本帧给到骨盆 + 上身的
+    // 侧倾**（`frame.inertia` + 步态 `pelvisRoll`），不含弓背 / 俯仰复合出来的 roll，
+    // 所以 v0.9.309 修的「弓背转身头歪 14~45°」仍然被清掉（那时 body ≈ 0）。
+    let rollTarget = targetRoll;
+    if (rollTarget === undefined) {
+      // 只取**主动侧倾**三个来源（惯性给骨盆的 + 给上身的 + 体态随速度的侧向那一笔），
+      // 不含 `gait.pelvisRoll`：站姿的步态侧倾常年 3~4°（`hipLean × cos p`），带上它会让
+      // 「站着不动转身」也歪 2~3° —— `tests/head-roll-level` 守的那条线立刻破。
+      const inf = frame.inertia;
+      const body = (inf ? inf.pelvisRoll + inf.upperRoll : 0)
+        + (Number.isFinite(spineS.postureAppliedSide) ? spineS.postureAppliedSide : 0);
+      const follow = Math.max(0, Math.min(1, leanCfg.headRollFollow ?? 0));
+      rollTarget = Number.isFinite(body) ? body * follow : 0;
+    }
+    _he.z = Number.isFinite(rollTarget) ? rollTarget : 0;
+    _hq3.setFromEuler(_he);
+    _hq2.copy(_hq).invert().multiply(_hq3);
+    hd.q.copy(_hq2);
+    invalidateEuler(hd);
+  };
+  // 肩 / 髋的欧拉序定义在 `rig/orders.ts`（v0.9.342 起 `combat-stage` 也要用，
+  // 两份就是「同一件事的两个来源」）。取值理由见那里的注释。
+  /**
+   * 骨盆位移的**语义**通道 + 驱动层的下盘补偿累加器（`rig/apply.ts`）。
+   *
+   * `hipsP` 就是 `AnimPose.joints[J.hips].p`，同一个对象：口径是「相对站姿的增量」
+   * （零 = 站姿），不是绝对位置。所有写骨盆的层写它，**不再写 `pelvis.position`**；
+   * 骨骼在 `flushPelvis()`（IK 之前）一次性落地。
+   *
+   * 为什么不是「每段直接写骨骼」：那样每段都得自己补 `(1 − ikW)`、自己判 IK 开没开，
+   * 而基准（髋高 = 腿长）会散在十几个写点里各算一遍 —— `apply.ts` 的文件头有完整账。
+   */
+  const hipsJ = framePose.joints[J.hips];
+  const hipsP = hipsJ.p;
+  const pelvisAccum = createPelvisAccum(hipsP);
+  /**
+   * 骨盆垂直下沉的账本（v0.9.299，**只记账不合并**）。
+   *
+   * 落地 / 站姿 / 停步 / 体态四个来源各写各的 `hips.y`，谁也不知道别人写了多少。
+   * 现在量级差得远（0.13 vs 0.012）所以没炸，但那是巧合 —— 落地后 0.34s 内
+   * `idleW` 已能升到 0.91。先记账，等分布说话再定合并规则。见 `rig/sink-ledger.ts`。
+   */
+  const sinkL = createSinkLedger();
+  /**
+   * 骨盆的**旋转**语义槽（v0.9.283）。
+   *
+   * 以前骨盆只搬了位置（增量），旋转仍是 4 处 `pelvis.rotation.*` 直写：
+   * 步态侧倾、惯性前后倾 + 侧倾、挥击跨步侧倾。搬过来之后骨盆这一格在 `AnimPose`
+   * 里是完整的 —— 位置是增量、旋转是朝向，与其它关节同一套读写。
+   *
+   * **位置不走这里**：骨盆位置由 `PelvisAccum` → `flushPelvis` 拥有（一帧三次、
+   * 差量、按 IK 开关分给 lower），`TAKEN_POS_JOINTS` 里刻意没有 `hips`。
+   * 所以 `poseBones.hips` 只吃旋转，`pelvis.position` 仍由 flush 落。
+   *
+   * 读欧拉直接 `jointEuler(hipsJ, 'XYZ')`。v0.9.331 之前这里还有一层 `hipsRot()`，
+   * 唯一调用方是 `blendCombatPose` —— 它搬进 `anim/pose-blender.ts` 之后就没有读者了。
+   */
+  /**
+   * 腿的语义槽（v0.9.284）—— 6 格里先搬的 4 格。
+   *
+   * `foot*` 刻意没进来：脚不是「一个旋转」。踝是 `ankle.rotation` + `ankle.position.y`
+   * （heel-toe 抬踝），前掌是 `ball.rotation.x`，一个 `foot` 关节对不上两个骨骼节点；
+   * 而且 `foot.p` 的口径是 **IK 目标点**，要先过 solver 才能落盘（不是基准 + 增量）。
+   * 这两件事没定之前把 `foot` 写进表，等于让表撒谎。
+   *
+   * **髋的欧拉序是 `ZYX`**（`voxel-rig-skeleton.ts` 的 `makeLeg`）：两骨 IK 要求
+   * 「先侧摆再俯仰」（R = Rz·Rx）。用默认 `XYZ` 写 `(pitch, 0, roll)` 在 roll ≠ 0 时
+   * 是**另一个朝向** —— 步态侧摆只有 0.1 rad 量级，肉眼几乎看不出，但脚位会偏几毫米，
+   * 对拍会红；红的时候最难想到的恰好是「欧拉序」。膝只吃 x，默认 `XYZ` 与骨骼一致。
+   * 欧拉序本身在 `rig/orders.ts`（`HIP_ORDER`）。
+   */
+  const hipRj = framePose.joints[J.hipR];
+  const hipLj = framePose.joints[J.hipL];
+  const kneeRj = framePose.joints[J.kneeR];
+  const kneeLj = framePose.joints[J.kneeL];
+  /**
+   * `hipResidualY` —— 髋的 `rotation.y`（膝偏转）是**跨帧残值**，覆盖写时刻意不碰它。
+   *
+   * 髋的 y 只有一个写者：`rig-ik.ts` 的 `limb.root.rotation.y = kneeYaw`（站桩转身时
+   * 让膝朝脚掌转过去的那一半）。基础姿态 / 剪辑接管都只写 x 与 z —— 旧版就是这样：
+   * 骨骼上的 `rotation.y` 在 IK 不接管时由 IK 自己清零，接管时由它写。
+   *
+   * 搬迁时若用 `setJoint(…, 0, …)` 一并把 y 写 0，行为会变 —— 而且只在转身帧变：
+   * `captureIKBase` 与本帧 IK 取锚点读的是「本帧最终 FK 角」，y 被清零就等于
+   * 「上一帧的膝偏转不算数」。实测转身对拍第 86 帧世界变换就变（`v0.9.284` 首版）。
+   *
+   * 所以这里**保留残值语义**，把「IK 基准不该读上帧骨骼」当成一条独立的建模债
+   * （正确的做法是 IK 基准显式拿 `kneeYaw`，而不是信任上一帧自己写回去的值）。
+   * 搬一格就顺手改行为，对拍就再也分不清「搬错了」和「改对了」。
+   *
+   * 实现：`resetPose` 会把语义槽清成 0，所以帧首要 `putHipResidualY()` 把上一帧 IK
+   * 写下的 y 还回去；IK 之后 `pullLegsFromBones()` 再把它记下来（`hipYPrev`）。
+   */
+  const hipYPrev = [0, 0];
+  const putHipResidualY = (): void => {
+    editJoint(hipRj, HIP_ORDER, (e) => { e.y = hipYPrev[0]; });
+    editJoint(hipLj, HIP_ORDER, (e) => { e.y = hipYPrev[1]; });
+  };
+  /**
+   * 位移的跨体型系数（`rig/apply.ts` 的 `REF_LEG_LENGTH`）。
+   *
+   * 累加器存「参考体型的米」，骨骼落「本副骨架的米」。标准体型（腿长 0.4）恒为 1，
+   * 所以线上手感与单测逐位不变；瘦高 1.7 / 幻影老头 1.85 / 哨兵 1.55 ——
+   * 以前这三副骨架的蹲伏、步幅、受击后坐全都按 0.4 的量在做，等于「越高的角色蹲得越浅」。
+   *
+   * 构造期算一次，不每帧除：`legLen` 在这副 rig 的整个生命周期里不变。
+   */
+  const pelvisScale = rigScaleFor(legLen);
 
   // ---- v9s.74 通道探针：谁写了哪根骨头的哪个量 ----
   // 默认关闭（`view.animation.probe.enabled`）。关闭时 `mark` 是一个空函数，
@@ -856,433 +632,1185 @@ export function createVoxelRig(
   //
   // 只监控「会被多层叠加」的通道：躯干 / 骨盆 / 下盘 / 踝。手臂按设计就是覆盖语义
   // （v9s.73：YXZ 翻支不能走四元数增量），多层写它是约定，不是 bug。
+  //
+  // **`torso` 不在骨骼里**（`anim/torso.ts` 的 `TorsoPose`），但它需要被同一套机制监控：
+  // 躯干搬进容器之后，探针原先只看骨骼，于是「谁写了躯干」整体失效 ——
+  // 层表里 `2.96 posture` 只能写成 `writes: {}`（表上说这一层什么都没写，实际它写了前倾）。
+  // `TorsoPose` 的 `.x/.y/.z` 与 `rotation` 结构同形，所以不需要适配层，直接传进去。
+  // `position` 那三个分量永远不被读（`props` 只声明 rx/ry/rz），给一个共享的全零对象即可。
+  const TORSO_PROBE_NODE = {
+    position: { x: 0, y: 0, z: 0 },
+    rotation: torsoPose,
+  };
+  /**
+   * 骨盆 / 下盘的探针节点也是**语义视图**，不是骨骼。
+   *
+   * 位置通道改成「先记累加器、IK 前统一落盘」之后，骨骼在层边界上是**不动**的 ——
+   * 拿骨骼当探针，每一层看起来都「什么都没写」，全部差异挤到 `flushPelvis` 那一段，
+   * 于是归属信息整体失效（第一次跑就报成 `4.01 turn feet` 越权写 `pelvis.px`）。
+   * 位置取累加器；旋转**也**改成语义槽（v0.9.283）—— 骨盆旋转搬进 `AnimPose` 之后，
+   * 骨骼要到 `commitPose()` 才动，拿骨骼当探针会让「哪一层歪了骨盆」整片失效
+   * （与位置搬累加器时同一条教训）。
+   *
+   * 通道名不变（`pelvis.rx` / `pelvis.rz`）：层表描述的是**语义归属**，
+   * 不管值存在骨骼上还是语义槽里。
+   */
+  const PELVIS_PROBE_NODE = {
+    position: hipsP,
+    rotation: {
+      get x() { return jointEuler(framePose.joints[J.hips], 'XYZ').x; },
+      get y() { return jointEuler(framePose.joints[J.hips], 'XYZ').y; },
+      get z() { return jointEuler(framePose.joints[J.hips], 'XYZ').z; },
+    },
+  };
+  const LOWER_PROBE_NODE = { position: pelvisAccum.lower, rotation: lower.rotation };
   const probeNodes: ProbeNodeSpec[] = [
+    { id: 'torso', node: TORSO_PROBE_NODE, props: ['rx', 'ry', 'rz'], semantic: true },
     { id: 'root', node: root, props: ['ry'] },
-    { id: 'pelvis', node: pelvis },
-    { id: 'lower', node: lower },
+    {
+      id: 'pelvis', node: PELVIS_PROBE_NODE, semantic: true, stageNode: pelvis,
+    },
+    {
+      id: 'lower', node: LOWER_PROBE_NODE, semantic: true, stageNode: lower,
+    },
     { id: 'upper', node: upper },
     { id: 'chest', node: chest, props: ['rx', 'ry', 'rz'] },
-    { id: 'ankleL', node: legL.ankle, props: ['rx', 'ry', 'rz'] },
     { id: 'ankleR', node: legR.ankle, props: ['rx', 'ry', 'rz'] },
+    { id: 'ankleL', node: legL.ankle, props: ['rx', 'ry', 'rz'] },
     // v9s.76：前掌关节只有 `2.82 heel-toe` 一层写，单独监控就能立刻发现
     // 「别人也来拧脚掌」（比如将来的落地缓冲想压脚）。
-    { id: 'ballL', node: legL.ball, props: ['rx'] },
     { id: 'ballR', node: legR.ball, props: ['rx'] },
+    { id: 'ballL', node: legL.ball, props: ['rx'] },
   ];
   const probe = animCfg.probe?.enabled ? new AnimProbe(probeNodes) : null;
-  const mark = probe ? (id: string) => probe.mark(id) : (_id: string) => {};
+  // 探针打开时顺手打开躯干账本：两者要一起看才有用 ——
+  // 探针回答「哪一层写了躯干」，账本回答「这一层里站姿几度、惯性几度」。
+  // 只开一个的话，前者只能说「2.96 posture 改了 0.21 rad」，后者只能给一个没归属的清单。
+  if (probe) torsoPose.trace = true;
+  /**
+   * v9s.155 · 逐层快照（`anim-stages.ts`）。默认关闭；开启后每层边界抓一份关节姿态，
+   * 可以回答「哪一层把这根骨头改了多少」，`solo` 还能只跑到某一层（后面的层不执行）。
+   * 这是调试设施，不进 Core / 快照，关闭时只多一次函数调用。
+   */
+  const stages = createStageRecorder(
+    // 语义容器（`semantic`）要**排掉**：逐层快照存的是「position + quaternion」的
+    // 关节姿态（还支持 `restore` 写回骨骼），而容器不是关节 —— 硬塞进去，`packInto` 读
+    // `quaternion` 会当场崩，就算补一个假四元数也会让 `solo` / `restore` 语义变脏
+    // （「把躯干恢复到第 5 层」该恢复什么？它摊到好几段骨头上）。
+    // 容器的逐层增量另有一条路：探针的 Matrix（谁写了 `torso.*` / `pelvis.*`）+
+    // `spineDebug().trace`（这一层贡献了几度）。
+    probeNodes.filter((n) => !n.semantic || n.stageNode)
+      .map((n) => ({
+        id: n.id,
+        node: (n.stageNode ?? n.node) as unknown as THREE.Object3D,
+      })),
+  );
+  /**
+   * 真实节点（绕过缓冲）。
+   *
+   * `applyFootIK` 内部会 `updateWorldMatrix` 再读腿的世界位置 —— 它必须读到
+   * **刚写进去的**骨盆 / 下盘，所以传真实节点，调用前后各同步一次。
+   */
+  const pelvisReal = poseOf(pelvis)!.real as THREE.Group;
+  const lowerReal = poseOf(lower)!.real as THREE.Group;
+  /**
+   * 骨盆位移的落盘通道（`rig/apply.ts`）。构造一次、逐帧复用 ——
+   * 每帧 5 次调用，热路径里不许再 new 一个字面量。
+   * 写的是**代理**（走姿态缓冲），不是 `*Real`：`*Real` 只给需要读世界矩阵的 IK 用。
+   */
+  const pelvisOffsetNodes = { pelvis, lower };
+  /**
+   * 语义关节 → 骨骼（`rig/pose-apply.ts`）。**这张表就是搬迁进度**：
+   * 表里有名字，`applyPose()` 每帧都会把它落到骨骼上。
+   *
+   * 写的是代理（走姿态缓冲），与 `pelvisOffsetNodes` 同一个道理：语义值最终要
+   * 经由一次 `commit()` 落地，期间 4.x 的 IK 才能读到真实矩阵。
+   */
+  const poseBones: PoseBones = {
+    shoulderR: armR.root, elbowR: armR.joint,
+    shoulderL: armL.root, elbowL: armL.joint,
+    /**
+     * 语义「手」落到 `hand` 节点，不是它下面那根 `wrist`。
+     *
+     * 两者位置重合（`wrist.position` 恒为 0），所以谁吃这个旋转，**挂点 / 武器的
+     * 世界变换都一样**；差别只有「手掌网格跟不跟」。落到 `hand` 才是对的：
+     * 手掌长在手上，腕角转了手掌不转，握把与掌心之间会开一道缝。
+     * `wrist` 从此不再被写（构造期就是 identity）。
+     */
+    handL: armL.hand,
+    /**
+     * 语义「头」落到脖子枢轴。它是**唯一同时有旋转与位置**的关节：
+     * 旋转是注视 / 驼背反抬 / 受击甩头，位置是前探（`headReach`）与缩脖（`neckDrop`）。
+     */
+    head: headPivot,
+    /**
+     * 语义「骨盆」只落**旋转**（位置归 `flushPelvis`）。
+     *
+     * 这是唯一一格「一个关节、两套落盘机制」的情况 —— 位置要差量累加（累加器天生是
+     * 多来源之和），旋转是覆盖值（每帧重建的姿态）。硬塞进同一张表会让两条路
+     * 每帧互相擦一次，见 `TAKEN_POS_JOINTS` 的注释。
+     */
+    hips: pelvis,
+    /**
+     * 语义「髋 / 膝」落到 `legX.root` / `legX.joint`。
+     *
+     * 髋的旋转序是 `ZYX`（见 `HIP_ORDER` 的注释），语义槽里的四元数由写点按同一
+     * order 合成，落盘只是 `copy` —— 顺序不会在落盘这一步被重新解释。
+     *
+     * 落脚 IK 会在这一格之后**再写一次骨骼**（物理修正），随后 `pullLegsFromBones()`
+     * 把结果回写进语义槽，等价于手臂的 `pullArmFromBones`。
+     */
+    hipR: legR.root, kneeR: legR.joint,
+    hipL: legL.root, kneeL: legL.joint,
+    /**
+     * 语义「根」走**标量整圈角**通道（`TAKEN_TURN`），不是四元数关节。
+     * 落盘同样每帧一次，但读的是 `framePose.turn`：`root` 只有「整体转了多少」这一个
+     * 自由度，`joints[J.root]` 永远是 identity（见 `AnimPose.turn`）。
+     */
+    root,
+  };
+  /**
+   * 位置通道的基准（站姿值）。`head.p` 零 = 站姿，所以基准必须在这里量一次：
+   * 枢轴高度 = `min(headPivotHeight, bodyH) - torsoTopY`，那是骨架比例，动画层不该知道
+   * —— 与 `hips.p` 同一个理由（见 `anim/pose.ts` 的 `JointPose.p`）。
+   */
+  const posePosBase: PosePosBase = {
+    head: new THREE.Vector3(0, headPivotBaseY, 0),
+  };
+  /**
+   * 躯干位移的落盘对象（`anim/pose.ts` 的 `AnimPose.torsoShift` → `upper.position.x/z`）。
+   *
+   * 只有位置、没有旋转：`upper` 的旋转是驱动层算的（脊柱拆分），
+   * 这两条通道在同一个节点上但归不同的人，见 `PoseShiftBone` 的注释。
+   */
+  const poseShiftBone: PoseShiftBone = { position: upper.position };
+  // 接管集合漏一根的表现是「语义写了、画面不动」，比报错难查 —— 建 rig 时就抛。
+  assertTakenBound(poseBones, posePosBase);
+  /**
+   * 提交姿态：**先把接管的语义关节落到骨骼，再 `commit()`**。
+   *
+   * 为什么不是「3.x 末尾专门落一次」：一帧里有十几个读手臂的层
+   * （`3.55 blade` 要用手臂角算刀身朝向、`3.4 wrist` 要读摆臂角速度、
+   * 握持 IK 要读肩的世界位置）。落盘点放晚了，它们读到的是帧初姿态 ——
+   * 实测 `mountL` 的刀身姿态差 0.09（约 10°），骨架树第 0 帧就红。
+   *
+   * 每次 commit 都落一次是可以的：`applyPose` 是覆盖写（幂等），
+   * 4 个四元数 copy 在 20 几次 commit 里也只是几百纳秒。
+   */
+  const commitPose = (): void => {
+    applyPose(framePose, poseBones, posePosBase, poseShiftBone);
+    pose.commit();
+  };
+  /**
+   * v9s.156 · 每帧基准姿态（唯一真相在 `rig-base.ts` 的 `BASE_POSE`）。
+   * 逐帧只剩一轮赋值，节点缺失在构造期就抛 —— 不允许「静默漏一个通道」。
+   */
+  // `postureBase` 参数优先，其次是配置里的 `style.postureBase`（角色自带的零点覆盖）。
+  // 两条来源合并成一张表：参数级用于单测 / 程序构造，配置级用于内容作者。
+  const restPose = createBasePose({
+    root, pelvis, lower, upper, chest, ankleR: legR.ankle, ankleL: legL.ankle,
+  }, { ...(style?.postureBase ?? {}), ...(postureBase ?? {}) });
+  /** `mark` 命中 solo 时用它中断本帧 —— 用异常而不是在每个调用点写 `if (...) return;` */
+  const SOLO_STOP = { solo: true } as const;
+  const mark = (id: string): void => {
+    // v9s.159：层写的是姿态缓冲，而探针 / 逐层快照读的是真实节点。
+    // 提交一次再打点，快照 / 越权检查看到的才是这一层结束时的姿态。
+    commitPose();
+    probe?.mark(id);
+    if (stages.mark(id)) throw SOLO_STOP;
+  };
 
-  // ---- v9s.53 肩甲：一块方块把「肩宽 + 细臂」的接头补实 ----
-  // 体素风格里手臂是一根细棍插在山墙上，肩线单薄；加一块略大于臂的方块，轮廓立刻变厚。
-  // 挂在胸段而不是 shoulder 关节上：挂关节会跟着抬臂翻起来，反而暴露「肩块是手臂的一部分」。
-  if (style?.spaulder) {
-    for (const sx of [-1, 1]) {
-      const sp = makeBox(t * 1.2, t * 1.1, bodyW * 0.40, colors.body);
-      sp.name = sx < 0 ? 'spaulderL' : 'spaulderR';
-      sp.position.set(sx * (bodyW / 2 + t * 0.4), bodyH - 0.05 - torsoTopY, 0);
-      torsoRoot.add(sp);
-    }
-  }
+  // [4/9] 落脚 IK 的世界锚点 —— 纯表现层状态，不进 Core / 快照
+  //       与 gait.ts 的分工：那边算「腿该摆成什么角」，这里记「脚钉在世界哪个点」。
+  // ==========================================================================
 
-  // ---- v9s.63 鱼人的「非人类」两件：背鳍 + 短尾 ----
-  if (sentinel) {
-    // 胸甲板 + 警示条 + 背包排气管 + 腰侧液压杆，全部挂在胸段（与背鳍同一套 baseY）
-    buildSentinelTorso(torsoRoot, bodyW, bodyH, torsoD, bodyH - torsoTopY);
-  }
-  if (murloc) {
-    // 背鳍挂 `torsoRoot`（开脊柱分段时就是 chest）并与肩共用 baseY：
-    // 挂 `upper` 的话大幅挥击时背鳍不跟着胸段弯折，会在背上浮起来。
-    buildMurlocDorsalFin(torsoRoot, bodyH, torsoD, bodyH - torsoTopY);
-    buildMurlocShoulderFin(torsoRoot, bodyW, bodyH, bodyH - torsoTopY);
-    buildMurlocBelly(torsoRoot, bodyW, torsoD, bodyH, bodyH - torsoTopY);
-    // 短尾挂 `pelvis`：跟着屁股走。挂 `lower` 会被腿的转体甩到一侧。
-    buildMurlocTail(pelvis, HS, torsoD);
-  }
+  // ---- v9s.155 · 落脚 IK 的世界锚点（纯表现，不进 Core / 快照）----
+  // v9s.157：状态机整体搬进 `foot-plant.ts`（纯函数、无 THREE、可单测）。
+  // v0.9.340：脚位缓冲与那二十来个诊断读数随流水线一起搬进 `rig/foot-stage.ts`
+  //   （`footStage.state`）。这里只留「被 debug 读数直接引用的两个状态机」。
+  const footPlant = createFootPlant();
+  // v9s.167 · 站桩转身倒脚步（`turn-feet.ts`）。状态机同样在模块里。
+  const turnFeet = createTurnFeetState();
 
-  // v8g：两骨 IK 的腿描述（大腿 / 小腿各 legLen/2，膝向后折）。
-  // footTip 是本帧 FK 末端；rig-ik 直接用它取世界锚点，玩家与假人共用同一套解算。
-  const ikLimbs: IKLimb[] = [legL, legR].map((leg) => ({
-    root: leg.root,
-    joint: leg.joint,
-    tip: leg.tip,
-    ankle: leg.ankle,
-    upperLen: legLen / 2,
-    lowerLen: legLen / 2,
-    bend: 1 as const,
-  }));
+  // 手的地面约束（`rig/hand-floor.ts`）：手的「最低点」只能在世界空间里量，
+  // 而且必须在挂武器**之前**量 —— `mountL` 下面挂着整个武器池（几把 1m 的剑
+  // 同时以可见性关闭的方式挂在手上），量进去的「最低点」是剑尖，不是手。
+  // 这里先把 `hand` 局部包围盒的 8 个角存下来，每帧乘一次 `hand.matrixWorld`。
+  const handLowCorners: [THREE.Vector3[], THREE.Vector3[]] = [
+    handCorners(localBoxOf(armR.hand), []),
+    handCorners(localBoxOf(armL.hand), []),
+  ];
 
   // 握持挂点：给武器一个基础姿态，让它从前臂「斜向前伸出」而不是贴着手臂竖直朝上
-  const mountR = group();
   const mountL = group();
-  mountR.name = 'mountR';
+  const mountR = group();
   mountL.name = 'mountL';
+  mountR.name = 'mountR';
+  // v9s.86：挂点欧拉序改 YXZ，给「绕竖直轴的水平偏转」腾一条通道（大剑端在身侧要用）。
+  // yaw = 0 时 Ry(0)·Rx(p)·Rz(r) 与旧 XYZ 的 Rx(p)·Rz(r) 逐帧等价，旧数据零影响。
+  mountL.rotation.order = 'YXZ';
+  mountR.rotation.order = 'YXZ';
   // v9s.29：刃面滚转节点（夹在挂点与武器之间，绕刀身长轴）。
   // 放在挂点**下面**是关键：挂点只负责俯仰 / 外撇，滚转不参与刀尖指向，
   // 于是「刃口朝哪」和「刀尖指哪」彻底解耦，数据可以分别调。
-  const gripR = group();
   const gripL = group();
-  gripR.name = 'gripR';
+  const gripR = group();
   gripL.name = 'gripL';
-  armR.wrist.add(mountR);
+  gripR.name = 'gripR';
   armL.wrist.add(mountL);
-  mountR.add(gripR);
+  armR.wrist.add(mountR);
   mountL.add(gripL);
+  mountR.add(gripR);
 
-  // ---- 五套体素武器，全部挂在握持挂点上 ----
-  const staffModel = makeStaff(colors);
-  const bowModel = makeBow(colors);
-  const arrowModel = makeArrow(colors);
+  // ==========================================================================
+  // [5/9] 武器与收纳（运行时）—— 模型 / 合批 / 收纳锚在 voxel-rig-weapons.ts
+  //       这里只剩「什么时候换手、收在哪」：sway / applySheath / weaponS。
+  // ==========================================================================
 
-  const parts: Record<WeaponId, WeaponParts> = {
-    'sword-shield': { right: makeSword(0.42, 0.075, colors), left: makeShield(colors) },
-    'dual-swords': { right: makeSword(0.42, 0.075, colors), left: makeSword(0.42, 0.075, colors) },
-    greatsword: { right: makeGreatsword(colors), left: makeBox(0.12, 0.2, 0.12, colors.wood) },
-    staff: { right: staffModel.g, left: group(), orb: staffModel.orb },
-    bow: { right: arrowModel, left: bowModel.g, arrow: arrowModel, drawString: bowModel.drawString },
+  const wm = buildWeaponRig({
+    colors, animCfg, gripL, gripR, backMount, hipMountR, hipMountL,
+  });
+  const {
+    parts, staffModel, bowModel, arrowModel, smearSkin,
+    smearAttr, smearBase, smearColorAttr, smearColorBase, smearWeights,
+    sheathAnchors, partBaseL, partBaseR,
+  } = wm;
+  const sheathCfg = animCfg.sheathe;
+
+  /**
+   * 武器道具句柄（`rig/weapon-props.ts`）。
+   *
+   * 这是动画层碰武器**模型**的唯一出口：弓弦、箭、法球、副手内收。以前这四处是散落在
+   * `applyCombatPose` / `applyChannelPose`（已删）/ `setWeapon` 里的直接赋值，谁都能写、
+   * 谁都不知道别人写过 —— 于是每一处都要自己「先归位再覆盖」，漏一处就是残留。
+   *
+   * 现在：动画算式只认「往句柄写一个数」，模型树的位置只在这个对象里出现一次。
+   */
+  const weaponProps: WeaponProps = {
+    setDrawString(z) { bowModel.drawString.position.z = z; },
+    setArrow(z) { arrowModel.position.z = z; },
+    setOrbScale(s) { staffModel.orb.scale.setScalar(s); },
+    setOffHandInset(x) { mountL.position.x = x; },
   };
 
-  for (const id of Object.keys(parts) as WeaponId[]) {
-    gripR.add(parts[id].right);
-    gripL.add(parts[id].left);
-    parts[id].right.visible = false;
-    parts[id].left.visible = false;
+  /**
+   * v9s.137 · 收纳 / 握持状态组。
+   *
+   * 这几个量描述的是**同一次「把武器从手上挂到背上」的连续过程**，早先散成几个互不
+   * 相干的 `let`，读代码时看不出它们是一回事。收进一个对象后，加一个中间态（比如
+   * 「手已经松开、武器还没落位」）只是加一个字段，不用在 5000 行里另找一个空位。
+   *
+   * 字段名保持原样（不加组前缀）：工程里大量注释、smoke 验收和调试面板都按
+   * `sheathW` / `sheathApplied` 这些名字搜，改名会把这些线索一起打断。
+   */
+  type SheathState = {
+    /** v9s.93：收纳权重（0 = 完全在手上，1 = 完全挂上） */
+    sheathW: number;
+    /**
+     * v9s.94：抓握权重（0 = 手臂全 FK，1 = 手被 IK 钉在武器握点上）。
+     *
+     * 它和 `sheathW` 是一对：`sheathW` 说「武器挂在哪儿」，这里说「手有没有在抓」。
+     * 两者不共用一个量，是因为中间有一段真实存在的状态 —— 武器还挂在背上、
+     * 手已经摸到它了（也是收刀最后那几帧：武器已经落位、手还按着）。
+     */
+    sheathGrabW: number;
+    /** v9s.94：上一帧武器握点是否有效（由 `applySheath` 按 anchors 有无写入） */
+    sheathGripValidL: boolean;
+    sheathGripValidR: boolean;
+    /** v9s.93：上一帧是否处于「已改写武器局部变换」的状态（用于 w 归零时只恢复一次） */
+    sheathApplied: boolean;
+  };
+
+  const sheathS: SheathState = {
+    sheathW: 0, sheathGrabW: 0,
+    sheathGripValidL: false, sheathGripValidR: false,
+    sheathApplied: false,
+  };
+
+  /** v9s.94：上一帧武器握点的世界坐标（`applySheath` 写）。手就是往这儿伸 */
+  const sheathGripWorldL = new THREE.Vector3();
+  const sheathGripWorldR = new THREE.Vector3();
+  const _sheathM = new THREE.Matrix4();
+  const _sheathLocal = new THREE.Matrix4();
+  const _sheathStartM = new THREE.Matrix4();
+  const _sheathBaseM = new THREE.Matrix4();
+  const _sheathP = new THREE.Vector3();
+  const _sheathQ = new THREE.Quaternion();
+  const _sheathS = new THREE.Vector3();
+  const _sheathP0 = new THREE.Vector3();
+  const _sheathQ0 = new THREE.Quaternion();
+  const _sheathS0 = new THREE.Vector3();
+  const _sheathOut = new THREE.Vector3();
+  const _rootQ = new THREE.Quaternion();
+  const _sheathOne = new THREE.Vector3(1, 1, 1);
+  /** v9s.94：抓握目标的世界矩阵 —— 「握住它时手该在哪」 */
+  const _grabM = new THREE.Matrix4();
+  const _grabBaseInv = new THREE.Matrix4();
+
+  /**
+   * v9s.106 · 挂载摆动的状态（每个锚点一份）。
+   *
+   * 放在 `Map<锚点对象, 状态>` 而不是按 `id + side` 拼字符串：这是每帧跑两次的热路径，
+   * 键用对象引用就不产生任何字符串分配，锚点被销毁时状态也跟着走。
+   */
+  type SwayState = {
+    init: boolean;
+    /** 上一帧锚点世界位置 */
+    px: number; py: number; pz: number;
+    /** 上一帧速度（世界） */
+    vx: number; vy: number; vz: number;
+    /** 低通后的加速度（锚点局部 x / z） */
+    ax: number; az: number;
+    /** 绕锚点局部 X 的俯仰（rad）与绕 Z 的侧摆 */
+    pitch: number; pitchV: number;
+    roll: number; rollV: number;
+  };
+  const swayStates = new Map<THREE.Object3D, SwayState>();
+  const _swayA = new THREE.Vector3();
+  const _swayQ = new THREE.Quaternion();
+  const _swayE = new THREE.Euler();
+  /**
+   * 最近一帧的摆动角（deg）与生效权重，只给 `sheathDebug().sway` 读。
+   *
+   * v0.9.341：三个裸 `let` 收成一个对象 —— 写点分在收纳层（`applySheath`）与
+   * `3.0 spine` 的帧尾，搬文件之后两边都要能改它。
+   */
+  const swayDbg = { pitch: 0, roll: 0, w: 0 };
+
+  /**
+   * v9s.106 · 一步弹簧：锚点世界加速度 → 局部摆角。
+   *
+   * 为什么用加速度而不是速度：匀速行走时武器本来就该垂下，越走越飘是错的；
+   * 真正会甩起来的是起步、刹停、上下起伏（bob）与转身。二阶差分的低频漂移由
+   * 低通 + 弹簧回中消掉，`weight` 在站定时为 0，于是「w = 1 精确等于锚点」
+   * 这条不变式（v9s.93 验收在用）在静止时逐帧成立。
+   */
+  function swayStep(
+    st: SwayState, anchor: THREE.Object3D, p: THREE.Vector3,
+    dt: number, cfg: SheathSwayConfig, outQ: THREE.Quaternion,
+  ): void {
+    if (!st.init) {
+      // 首帧只记录位置：0 → p 的跳变如果参与差分，会灌进一个几百 m/s² 的假冲量
+      st.init = true;
+      st.px = p.x; st.py = p.y; st.pz = p.z;
+      return;
+    }
+    const h = Math.max(1e-4, dt);
+    const vx = (p.x - st.px) / h;
+    const vy = (p.y - st.py) / h;
+    const vz = (p.z - st.pz) / h;
+    st.px = p.x; st.py = p.y; st.pz = p.z;
+    // 二阶差分在低帧率下会被位置噪声放大成几百 m/s²（10fps 实测），先限幅：
+    // 真人跑步的躯干加速度也就 15 m/s² 量级，超出的一律当噪声。
+    const ACC_CAP = 25;
+    const ax = clamp((vx - st.vx) / h, -ACC_CAP, ACC_CAP);
+    const ay = clamp((vy - st.vy) / h, -ACC_CAP, ACC_CAP);
+    const az = clamp((vz - st.vz) / h, -ACC_CAP, ACC_CAP);
+    st.vx = vx; st.vy = vy; st.vz = vz;
+
+    // 权重不用玩家速度，用**锚点自己的世界速度**：
+    //  1) 锚点是武器真正挂着的那个点，它怎么动武器就该怎么甩（含躯干 bob / 骨盆摆 / 转身）；
+    //  2) 站定呼吸时锚点速度只有几 mm/s，用死区压成 0，于是「静止时武器 = 锚点」不变式还在。
+    const anchorSpeed = Math.hypot(vx, vy, vz);
+    const ref = Math.max(0.1, cfg.speedRef ?? 2.0);
+    const sp = clamp((anchorSpeed - 0.05) / ref, 0, 1);
+    // 开方而不是 smoothstep：smoothstep 在低速段几乎为 0，走路（相对 ref 只有 1 倍多）
+    // 会变成「只有 bob 尖峰那几帧才动」；开方把低速段抬起来，摆角才是持续的。
+    const weight = sheathS.sheathW * Math.sqrt(sp);
+
+    // 世界 → 锚点局部：这样「前后 / 左右」跟着身体转向走，转身不会误判成前后加速
+    anchor.getWorldQuaternion(_swayQ).invert();
+    _swayA.set(ax, ay, az).applyQuaternion(_swayQ);
+    // 低通 10/s（≈1.6Hz 截止）：步态 bob / sway 是 2Hz，全放进来会让武器跟着抖；
+    // 滤一道之后剩下的才是「整条腿迈出去」那种低频起伏。
+    const lp = clamp(h * 10, 0, 1);
+    st.ax += (_swayA.x - st.ax) * lp;
+    st.az += (_swayA.z - st.az) * lp;
+
+    const RAD = Math.PI / 180;
+    const maxRad = Math.max(0, cfg.maxDeg ?? 6) * RAD;
+    const gain = cfg.gain ?? 0.02;
+    // 符号：往前走时武器往后甩（锚点局部 +Z 是身前，加速度朝前 → 俯仰取负）
+    const tp = clamp(-st.az * gain, -maxRad, maxRad);
+    const tr = clamp(st.ax * gain, -maxRad, maxRad);
+
+    // 半隐式积分 + 隐式阻尼：任意 dt 都稳定（掉帧到 20fps 不会炸成抖动）
+    const w0 = 2 * Math.PI * Math.max(0.1, cfg.hz ?? 1.7);
+    const k = w0 * w0;
+    const c = 2 * clamp(cfg.damp ?? 0.32, 0.05, 2) * w0;
+    const n = Math.min(8, Math.max(1, Math.ceil(h / 0.008)));
+    const s = h / n;
+    for (let i = 0; i < n; i++) {
+      st.pitchV = (st.pitchV + (tp - st.pitch) * k * s) / (1 + c * s);
+      st.pitch += st.pitchV * s;
+      st.rollV = (st.rollV + (tr - st.roll) * k * s) / (1 + c * s);
+      st.roll += st.rollV * s;
+    }
+    const hardCap = maxRad * 1.5;
+    st.pitch = clamp(st.pitch, -hardCap, hardCap);
+    st.roll = clamp(st.roll, -hardCap, hardCap);
+
+    if (weight <= 1e-4) {
+      swayDbg.pitch = 0; swayDbg.roll = 0; swayDbg.w = 0;
+      return;
+    }
+    swayDbg.pitch = st.pitch * weight / RAD;
+    swayDbg.roll = st.roll * weight / RAD;
+    swayDbg.w = weight;
+    _swayE.set(st.pitch * weight, 0, st.roll * weight, 'YXZ');
+    outQ.multiply(_swayQ.setFromEuler(_swayE));
   }
 
   /**
-   * v9s.22：在武器上打两个「刃根 / 刃尖」标记，供表现层的挥击拖尾取样。
+   * 把一侧武器在「持握基准」与「收纳锚点」之间插值。
    *
-   * 为什么不用固定长度常量去算：武器内部有护手、柄、球头等分段，
-   * 各武器长度差 2 倍以上；把标记挂在武器 Group 上，取世界坐标时自动带上
-   * 手部姿态、mount 俯仰、攻击旋身和 v9s.22 的手臂形变，零额外推导。
+   * 三个不显然的点：
+   *  1. **在世界空间插值，不对手部局部空间插值**。武器挂在 grip（手）下，
+   *     而取出的同一时刻手臂正从「自然下垂」抬到「持械姿态」—— 手自己就在大范围移动。
+   *     在局部空间插值等于「先扣掉手的位移再插」，画面上武器会先被手拖着走一段再飞出去。
+   *  2. **路径要绕开身体**。起终点直接连线会从背后穿过躯干和头（实测正脸前横着一把剑）。
+   *     这里在世界空间给一个「向持剑侧外扩 + 略向上」的包络 `sin(π·e)`：中段鼓出去，
+   *     两端稳稳落在起终点上，读起来就是「从背后抽出、绕到身前」。
+   *  3. `e` 走 smoothstep：线性插值是匀速平移 + 匀速自转，像机械臂搬运。
    */
-  function markBlade(g: THREE.Object3D, baseY: number, tipY: number): void {
-    const b = new THREE.Object3D();
-    b.name = 'bladeBase';
-    b.position.y = baseY;
-    g.add(b);
-    const t = new THREE.Object3D();
-    t.name = 'bladeTip';
-    t.position.y = tipY;
-    g.add(t);
+  function sheathSide(
+    obj: THREE.Object3D,
+    base: { p: THREE.Vector3; q: THREE.Quaternion },
+    anchor: THREE.Object3D | undefined,
+    w: number,
+    outward: number,
+    gripWorld: THREE.Vector3 | null,
+    swayCfg: SheathSwayConfig | undefined,
+    dt: number,
+  ): void {
+    if (!anchor) {
+      // 没有锚点的部件（例：大剑左手那个「下段握块」、弓箭的箭）收纳时直接藏起来
+      obj.visible = w < 0.5;
+      obj.position.copy(base.p);
+      obj.quaternion.copy(base.q);
+      return;
+    }
+    obj.visible = true;
+    const grip = obj.parent;
+    if (!grip) return;
+    // v9s.93：两端各缓一下。线性插值下武器是「匀速平移 + 匀速自转」，像机械臂搬运；
+    // 但**不能**在这里做「前 30% 不动」的延迟 —— `w` 是「挂上程度」，w=1 必须精确
+    // 等于挂在锚点上，任何单调映射都做不到「取出晚出发、收回早落位」这种非对称节奏。
+    // v9s.94：这个不对称最后是在**调用方**做的（`transitW` 把末尾一段压成平台），
+    // 权重本身仍保持线性语义 —— 曲线管手感，权重管位置，两件事不混在一个函数里。
+    const e = w * w * (3 - 2 * w);
+    anchor.updateWorldMatrix(true, false);
+    grip.updateWorldMatrix(true, false);
+
+    // 起点（世界）= grip 世界 × 持握基准局部
+    _sheathBaseM.compose(base.p, base.q, _sheathOne);
+    _sheathStartM.multiplyMatrices(grip.matrixWorld, _sheathBaseM);
+    _sheathStartM.decompose(_sheathP0, _sheathQ0, _sheathS0);
+    // 终点（世界）= 锚点世界
+    _sheathM.copy(anchor.matrixWorld);
+    _sheathM.decompose(_sheathP, _sheathQ, _sheathS);
+
+    // v9s.106：挂载摆动。在**锚点世界姿态**上右乘一个局部小旋转 —— 绕的是锚点自己的
+    // 前后 / 左右轴，所以身体转身时摆动方向跟着转，不会变成「绕世界 Z 轴晃」。
+    if (swayCfg && swayCfg.enabled !== false) {
+      let st = swayStates.get(anchor);
+      if (!st) {
+        st = {
+          init: false, px: 0, py: 0, pz: 0, vx: 0, vy: 0, vz: 0, ax: 0, az: 0,
+          pitch: 0, pitchV: 0, roll: 0, rollV: 0,
+        };
+        swayStates.set(anchor, st);
+      }
+      swayStep(st, anchor, _sheathP, dt, swayCfg, _sheathQ);
+    }
+
+    _sheathP0.lerp(_sheathP, e);
+    if (Math.abs(outward) > 1e-4) {
+      // 外扩方向：角色局部 ±X（持械侧）→ 世界；再掺一点向上，绕开肩 / 头。
+      // 符号必须按左右手分：右手的剑向 +X 甩，左手的盾若也向 +X 甩，
+      // 路径会横穿整个胸口糊在脸前（实测），盾必须走自己那一侧。
+      _sheathOut.set(Math.sign(outward) || 1, 0.45, 0.1).normalize();
+      root.getWorldQuaternion(_rootQ);
+      _sheathOut.applyQuaternion(_rootQ)
+        .multiplyScalar(Math.sin(Math.PI * e) * Math.abs(outward));
+      _sheathP0.add(_sheathOut);
+    }
+    _sheathQ0.slerp(_sheathQ, e);
+
+    // 世界 → grip 局部，写回武器节点
+    _sheathLocal.compose(_sheathP0, _sheathQ0, _sheathOne);
+    _sheathStartM.copy(grip.matrixWorld).invert();
+    _sheathLocal.premultiply(_sheathStartM);
+    _sheathLocal.decompose(_sheathP, _sheathQ, _sheathS);
+    obj.position.copy(_sheathP);
+    obj.quaternion.copy(_sheathQ);
+    // v9s.94：把「手该伸到哪儿」留给抓握 IK。
+    // **不是武器原点** —— 握在手里时武器原点离手 0.168m（持握基准 base），
+    // 目标是原点的话，抓握会把手送到剑格上，剑反而在手里偏出去一截。
+    // 反解：handWorld = weaponWorld × base⁻¹（base 是「武器相对手」的变换）。
+    if (gripWorld) {
+      _grabM.compose(_sheathP0, _sheathQ0, _sheathOne);
+      _grabBaseInv.compose(base.p, base.q, _sheathOne).invert();
+      _grabM.multiply(_grabBaseInv);
+      _grabM.decompose(_sheathP, _sheathQ, _sheathS);
+      gripWorld.copy(_sheathP);
+    }
   }
-  // 刃根只取「靠近刀尖的一小段」：整条刀身都参与的话，拖尾会变成一根
-  // 和刀一样长的白棍（实测 0.69 m 宽），读不出「划过的轨迹」。
-  markBlade(parts['sword-shield'].right, 0.44, 0.55);
-  markBlade(parts['dual-swords'].right, 0.44, 0.55);
-  markBlade(parts['dual-swords'].left, 0.44, 0.55);
-  markBlade(parts.greatsword.right, 0.74, 0.88);
-  markBlade(parts.staff.right, 0.78, 0.92);
 
-  let currentWeapon: WeaponId | null = null;
+  /**
+   * v9s.94：把 `w` 重映射成「武器真正在路上的进度」。
+   *
+   * 取出要读成「手先去抓、再拔出来」：`w ≥ 1-grabFrac` 这段武器**钉在锚点上不动**，
+   * 手在这段时间伸到背后（这段时间由 `grabWeight` 负责）；之后才沿外扩弧线离位。
+   * 收回反向同理 —— 武器先落到锚点，手再松开。
+   *
+   * 单调递增，所以 `w = 1` 仍然精确等于「挂在锚点上」（这条不变式不能破：
+   * 收纳态的验收就是用 `w = 1` 去比锚点世界坐标）。
+   */
+  function transitW(w: number): number {
+    const g = clamp(sheathCfg?.grabFrac ?? 0, 0, 0.9);
+    if (g <= 1e-4) return w;
+    return clamp(w / (1 - g), 0, 1);
+  }
 
-  // v9s.32：持械待机姿态。换武器时从 0 淡入，避免手臂瞬间跳到新基准；
-  // 其余时间恒为 1。姿态永远只叠加在「非攻击」基准上，攻击由挥击剪辑整体覆盖。
-  let stanceWeapon: WeaponId | null = null;
-  let stanceWeight = 1;
-  let stancePitch = 0;
-  let stancePitchOff = 0;
-  let stanceCfgNow: StanceViewConfig | null = null;
+  /**
+   * v9s.94：抓握 IK 权重。三段时间轴（对称，不区分取出 / 收回）：
+   *  - `w` 从 1 落到 `1-grabFrac`：手伸向武器（权重 0 → 1），武器还挂着；
+   *  - 中段：权重满，手跟着武器走（拔出来 / 送回去）；
+   *  - `w` 落到 0.12 以下：手已经和武器重合，权重淡出交回 FK（不会跳）。
+   */
+  function grabWeight(w: number): number {
+    if (!sheathCfg?.enabled || sheathCfg.grabIK === false) return 0;
+    const g = clamp(sheathCfg.grabFrac ?? 0, 0, 0.9);
+    if (g <= 1e-4) return 0;
+    const wIn = 1 - g;
+    // 伸手必须**整段落在挂稳段里**（w 从 1 落到 wIn 的这 0.14s）：
+    // 早先按 [wIn, wIn+0.2] 铺权重，前两帧权重还是 0、武器已经开始走，
+    // 手就变成在后面追 —— 实测抓握中段手离握点 0.37m（等于没抓住）。
+    const reaching = 1 - smooth01((w - wIn) / Math.max(1e-4, 1 - wIn));
+    const holding = smooth01(w / 0.12);
+    return clamp(reaching * holding, 0, 1);
+  }
 
-  // 移动惯性倾斜：纯表现层本地状态，不进入 Core / 快照。
-  // 由速度差分得到加速度在身体前方的投影（启动前倾 / 刹车后仰），
-  // 由朝向角速度 × 速度得到绕圈离心侧倾，二者都做指数平滑，帧率无关。
-  let prevVx = 0;
-  let prevVz = 0;
-  let prevBodyYaw = 0;
-  let leanForward = 0;
-  let leanSide = 0;
+  /** 每帧按 `sheathW` 摆放当前武器；w = 0 时精确回到持握基准（与旧版逐帧一致） */
+  function applySheath(w: number, dt: number): void {
+    if (!weaponS.currentWeapon) return;
+    const id = weaponS.currentWeapon;
+    const anchors = sheathAnchors[id];
+    const out = Math.max(0, sheathCfg?.outward ?? 0.3);
+    const tw = transitW(w);
+    const sway = sheathCfg?.sway;
+    sheathSide(parts[id].right, partBaseL[id]!, anchors?.right, tw, out, sheathGripWorldL, sway, dt);
+    sheathSide(parts[id].left, partBaseR[id]!, anchors?.left, tw, -out, sheathGripWorldR, sway, dt);
+    sheathS.sheathGripValidL = !!anchors?.right;
+    sheathS.sheathGripValidR = !!anchors?.left;
+  }
+
+  /**
+   * v9s.137 · 武器 / 持械站姿状态组。
+   *
+   * 「当前拿什么武器」和「持械待机姿态解到哪一步」是同一件事的两面：换武器必然
+   * 触发姿态淡入，姿态权重又反过来决定手臂解算。早先这九个量平铺在一起、靠相邻
+   * 的注释暗示关系；收成对象后，新增一种武器姿态（如双持的不同基准）只需扩这个类型。
+   */
+  type WeaponState = {
+    currentWeapon: WeaponId | null;
+    /** v9s.32：持械待机姿态。换武器时从 0 淡入，避免手臂瞬间跳到新基准；其余时间恒为 1 */
+    stanceWeapon: WeaponId | null;
+    stanceWeight: number;
+    /**
+     * v9s.93：**实际生效**的持械姿态权重 = `stanceWeight × 接敌权重`。
+     *
+     * 拆成两个量是因为它们语义不同：`stanceWeight` 是「换武器后的 0.22s 淡入」，
+     * 接敌权重是「武器在不在手上」。所有写 stance 通道的地方都必须用这一个值，
+     * 否则收刀之后手臂还端着剑架（这正是本轮之前「待机其实是战斗待机」的根源）。
+     */
+    stanceEffW: number;
+    stancePitch: number;
+    stancePitchOff: number;
+    /** v9s.86：待机剑身水平偏转（rad，+ = 刀尖转向角色右侧），按持械姿态权重淡入 */
+    stanceYaw: number;
+    stanceCfgNow: StanceViewConfig | null;
+    /**
+     * v9s.89：本帧的臂长归一系数（1 = 不缩放）。副手握点也要跟着收 ——
+     * 主手收近身体后，柄随之靠近中线，固定握点会让副手跨不过去（实测哨兵 grip 0.99 → 0.66）。
+     */
+    stanceReachK: number;
+  };
+
+  const weaponS: WeaponState = {
+    currentWeapon: null,
+    stanceWeapon: null,
+    stanceWeight: 1,
+    stanceEffW: 1,
+    stancePitch: 0,
+    stancePitchOff: 0,
+    stanceYaw: 0,
+    stanceCfgNow: null,
+    stanceReachK: 1,
+  };
+  /**
+   * v9s.89：待机 → 移动变体的混合结果。复用同一个对象原地写，
+   * 避免每帧给 `stanceCfgNow` 新建一份（该文件对每帧分配敏感）。
+   */
+  const stanceMix: StanceViewConfig = {};
+  const stanceMixArmL: NonNullable<StanceViewConfig['armL']> = {};
+  const stanceMixArmR: NonNullable<StanceViewConfig['armR']> = {};
+
+  // 移动惯性倾斜 / 下盘偏航：纯表现层本地状态，不进入 Core / 快照。
+  // v9s.93：惯性是**世界空间**的物理滞后 —— 加速度矢量先在世界空间做指数平滑，
+  //   再逐帧投影到当前身体前向（启动前倾 / 刹车后仰）。低通与随时间旋转的投影
+  //   不可交换：LPF[a(t)·f(t)] ≠ LPF[a(t)]·f(t)（只有 f 恒定时才相等）。旧顺序
+  //   把「边加速边转向 / 原地转身」的坐标系旋转本身滤成一次虚假加减速，转身时
+  //   前倾拖着 ~200ms 尾巴。侧倾（turnRate × speed）是标量语义、不涉及投影，照旧。
+  //
+  // 这些量随 `1.0 lower` 一起搬进 `rig/lower-motion.ts`（v0.9.339）：
+  // 写的人只有一个（下盘那几段），读的人在上层。散 `let` 过不了文件边界，
+  // 收成对象之后「这一层的状态有哪些」变成可执行的定义。
+  const motion = createLowerMotion();
+  const clock = createLowerClock();
+  // v0.9.340：上一帧身体位置与 `lastSpNow` 随足 IK 流水线搬进 `rig/foot-stage.ts`。
+  /**
+   * v9s.93：首帧把 prevV/prevYaw 初始化为**当前**值，而不是拿 0 去差分。
+   * rig 接入一个已有速度的 world（回放 / 测试 / 切场景）时，(v−0)/dt 会算出
+   * 一个几百 m/s² 的假脉冲并被 clamp 到 60，靠旧的标量平滑才勉强压住。世界空间
+   * 矢量 LPF 之后这级缓冲没了，假脉冲会直接灌进倾角 —— 必须从这里根治。
+   */
+  /** v9s.93：世界空间平滑加速度矢量（惯性本体，与 bodyYaw 完全解耦） */
   /** 大剑移动拖地：剑尖贴近地面的额外俯角，平滑趋近目标（纯表现，不进 Core） */
-  let dragAngle = 0;
+
+  /**
+   * v9s.89：待机 → 移动两套姿态按平滑速度比插值，并把主手角度按臂长归一化。
+   *
+   * 只写与待机不同的字段（`move`），缺省沿用待机值 —— 这样给某个武器加移动变体
+   * 只需在配置里写差异项。臂长归一是另一件事：同一组肩角下，手长的角色（老人
+   * `armLength` 0.68 vs 默认 0.42）会把手伸到 0.58m 外，端剑像「递出去」。
+   * 乘 `armReachRef / armLength` 把角度收回来，各体型的「手到躯干」距离才一致。
+   */
+  const mixStance = (base: StanceViewConfig | null, moveK: number): StanceViewConfig | null => {
+    if (!base) return null;
+    const mv = base.move;
+    // 臂长归一：只收不放（ratio ≤ 1），默认体型保持 1.0 逐帧不变。
+    // 指数 1.6 是实测标定 —— 肩角固定时手到躯干的水平位移 ∝ sin(θ)·臂长，
+    // 线性缩放只能收回一半；老人 0.68（ratio 0.617）线性时仍 0.497m，取 1.3 次方落到 0.45 附近。
+    const ratio = base.armReachRef
+      ? Math.min(1, base.armReachRef / Math.max(armLen, 1e-4))
+      : 1;
+    const reachK = clamp(Math.pow(ratio, 1.3), 0.4, 1);
+    weaponS.stanceReachK = reachK;
+    if (!mv && reachK === 1) return base;
+    const lerp = (a: number, b: number) => a + (b - a) * moveK;
+    stanceMix.blend = base.blend;
+    stanceMix.armSwing = lerp(base.armSwing ?? 1, mv?.armSwing ?? base.armSwing ?? 1);
+    const ar = base.armL;
+    const mr = mv?.armL;
+    stanceMixArmL.pitch = lerp(ar?.pitch ?? 0, mr?.pitch ?? ar?.pitch ?? 0) * reachK;
+    stanceMixArmL.roll = lerp(ar?.roll ?? 0, mr?.roll ?? ar?.roll ?? 0);
+    stanceMixArmL.yaw = lerp(ar?.yaw ?? 0, mr?.yaw ?? ar?.yaw ?? 0);
+    stanceMixArmL.elbow = lerp(ar?.elbow ?? 0, mr?.elbow ?? ar?.elbow ?? 0) * reachK;
+    stanceMix.armL = stanceMixArmL;
+    const al = base.armR;
+    const ml = mv?.armR;
+    stanceMixArmR.pitch = lerp(al?.pitch ?? 0, ml?.pitch ?? al?.pitch ?? 0);
+    stanceMixArmR.roll = lerp(al?.roll ?? 0, ml?.roll ?? al?.roll ?? 0);
+    stanceMixArmR.yaw = lerp(al?.yaw ?? 0, ml?.yaw ?? al?.yaw ?? 0);
+    stanceMixArmR.elbow = lerp(al?.elbow ?? 0, ml?.elbow ?? al?.elbow ?? 0);
+    stanceMix.armR = stanceMixArmR;
+    stanceMix.torsoYaw = lerp(base.torsoYaw ?? 0, mv?.torsoYaw ?? base.torsoYaw ?? 0);
+    stanceMix.torsoPitch = lerp(base.torsoPitch ?? 0, mv?.torsoPitch ?? base.torsoPitch ?? 0);
+    stanceMix.torsoRoll = lerp(base.torsoRoll ?? 0, mv?.torsoRoll ?? base.torsoRoll ?? 0);
+    stanceMix.bladePitchDeg = lerp(
+      base.bladePitchDeg ?? 0, mv?.bladePitchDeg ?? base.bladePitchDeg ?? 0,
+    );
+    stanceMix.bladePitchOffDeg = base.bladePitchOffDeg;
+    stanceMix.bladeYawDeg = lerp(base.bladeYawDeg ?? 0, mv?.bladeYawDeg ?? base.bladeYawDeg ?? 0);
+    return stanceMix;
+  };
   /** v8f：本帧分层受击姿态（诊断读数，不进 Core / 快照） */
   let lastHurtPose: HurtPose = emptyHurtPose();
-  /** v8g：本帧足部 IK 诊断（不进 Core / 快照） */
-  let lastIK: IKDiagnostics = { ...EMPTY_IK_DIAGNOSTICS };
-  /** v8g：移动下沉量的平滑状态（纯表现，帧率无关） */
-  let crouchSmooth = 0;
+  /**
+   * v9s.x：骨盆下沉的跨帧状态（每副骨架一份）。
+   *
+   * 需求出现 / 消失都要走时间常数 —— 无状态版每帧直接算到位，跨阈值那一帧骨盆瞬移
+   * 24mm，读作「身体被砸了一下」。上升快、回正慢，见 `rig-ik.ts` 的两条速率常量。
+   */
+  const pelvisDropState = { v: 0 };
+  /**
+   * 接触状态机（第一版：**影子观测**）。相位由「脚相对髋的几何」反解，不与 Core 的
+   * 相位抢控制权 —— 两者并排进 `gaitDebug()`，先量差多少再决定怎么接管。
+   */
+  const contactS = createContactState();
+  const contactCfg: ContactConfig = {
+    reach: 0.15, liftM: 0.02, swapBack: -0.9, minStanceSec: 0.06,
+  };
+  /**
+   * 下盘所有权状态机（v0.9.299，**影子观测**）。
+   *
+   * 四态互斥（`stand` / `start` / `move` / `stop`）+ 外层守卫 `air`。`land` 不在里面：
+   * 它是 additive 借用（加在已有角度上），和 `posture.sink` 争的是下沉预算，不是所有权。
+   *
+   * 与 `contactS` 的分工：那个管**单只脚**的支撑 / 摆动，这个管**整体**归谁驱动。
+   * 两者都只观测 —— 先让「谁拥有下盘」有个名字，再谈接管求解。见 `rig/lower-owner.ts`。
+   */
+  const lowerOwnerS = createLowerOwnerState();
+  /**
+   * v0.9.379 · 步态相位**归 `1.0 lower` 层推进**（`rig/lower-stage.ts` 的 `gaitPhaseS`）。
+   * 这里只保留 Core 同名量的读数，给 `phaseDebug()` 做对拍；不再自己推一份。
+   */
+  let lastCorePhase = 0;
+  // v0.9.340：落脚 / 转身的二十来个诊断读数随流水线搬进 `rig/foot-stage.ts`（`state`）。
+  /** v8g：移动下沉量的平滑状态（纯表现，帧率无关）→ `motion.crouchSmooth` */
+  /**
+   * v9s.93：体态随速度的**世界空间**平滑速度矢量（惯性本体，与 bodyYaw 完全解耦）。
+   * 低通作用在矢量上，投影每帧即时发生；转身不再被滤成一次虚假的减速反向。
+   * 与 `motion.crouchSmooth` 同速率但输入不截断。朝向恒定时与旧的标量平滑逐帧等价。
+   */
+  // v0.9.341：速度体态的三个量（`postureVX/VZ`、`lastSpeedPosture`）搬进 `rig/spine-state.ts`。
   /**
    * 下盘（骨盆）朝移动方向的连续偏航（v8b）：由身体局部侧向速度驱动、指数平滑。
    * 刻意不用 wrapAngle(moveYaw - bodyYaw) —— 那个角度差在 ±π 处会从 +π 翻到 -π，
    * 引导飞弹（身体朝瞄准、移动方向任意）时就会造成下盘「跨朝向跳变」。
+   *
+   * `motion.hipYaw` / `lastGaitYaw` / `lastHipYawTarget` / `spinBlend` 四个量
+   * 一并搬进 `rig/lower-motion.ts`；这里只留 `prevCoreTime`（它属于帧时钟，
+   * 由 `makeGlobals` 写、转身闸门读）。
    */
-  let hipYaw = 0;
-  /** 本帧 gait 投影基准（诊断用，等于 bodyYaw + hipYaw），随 update 刷新 */
-  let lastGaitYaw = 0;
-  /** v9s.44：本帧下盘偏转的**目标值**（诊断用）。hipYaw 是它的指数平滑结果，
-   *  目标本身若在几十毫秒内扫过上百毫秒，观感就是「下盘整体晃一下」。 */
-  let lastHipYawTarget = 0;
-  /** v9s.45：转身闸门的一阶状态（0..1）。不再直接拿瞬时角速度当权重 ——
-   *  那个量在转身尾部掉得很快，「半开」的几帧足以让目标蹿出去十几度。 */
-  let spinBlend = 0;
   /** v9s.45：上一帧的 Core 时间，用来把身体角速度换算到**游戏时间**。
    *  慢放 0.25× 时用渲染帧 dt 算，角速度只有常速的 1/4，闸门会半开（抖动根因）。 */
   let prevCoreTime = -1;
 
+  // ==========================================================================
+  // [6/9] 逐帧状态 —— 各层 state 的**实例**（`createXxxState()` 的返回值）
+  //       状态结构随层搬进了 `rig/*.ts` / `anim/*.ts`，这里只放实例。新增状态照旧
+  //       放本段，并在声明处写清「谁写、谁读、何时归零」。本段已无裸的跨帧 `let`
+  //       （v0.9.3xx 把 `lastStretch` / `impactPulse` 收进 `OverlayState` 之后）。
+  // ==========================================================================
+
   // ---- v9n 停步收相状态（纯表现层，不进 Core / 快照）----
-  /** <0 = 未接管；0..1 = 收相进度；=1 后保持输出待机，直到重新起跑 */
-  let stopT = -1;
-  let stopPhase0 = 0;
-  let stopPhaseEnd = 0;
-  let stopSpeed0 = 0;
-  let stopStride0 = 0;
-  let stopFwd = 0;
-  let stopRight = 0;
-  /** v9q：停步瞬间锁定的**世界**移动方向（单位向量），供惯性按骨盆局部轴投影。
-   *  不能用 gait 的 localForward/Right —— 那是 lower(bodyYaw+hipYaw) 局部，写进
-   *  pelvis 会差一个 hipYaw；也不能每帧重取 velocity（收相尾段速度趋零、方向会漂）。 */
-  let stopDirWX = 0;
-  let stopDirWZ = 1;
-  /** v9o：上一帧速度，用于区分「减速停步」与「低速巡航」（后者不该收相） */
-  let prevSpeed = 0;
-  /** v9o：本帧胸 / 上半身相对身体的偏航（诊断读数，不进 Core / 快照） */
-  let chestYaw = 0;
+  /**
+   * 2026-11-15 随 `locomotion` 族搬进 `anim/locomotion-stop.ts`：结构、工厂、
+   * 那段门控逻辑全在那边，这里只留一个实例（`stepStopYawDigest`、惯性层、
+   * 调试读数都还要读写它）。
+   */
+  const stopS = createStopSettleState();
+  /**
+   * v0.9.301 · 起步窗口（静止 → 有速度的前 0.5s）。
+   *
+   * 这一段存在的理由只有一条读数：起步 40 帧里 `plantReach` 冲到 2.30 腿长 ——
+   * 锚点还站在起跑点，身体已经冲出去 0.9m，IK 却仍按 1.0 权重宣称钉住。
+   * 窗口里把 IK 权重从 0 升到 1（FK 自洽：加速段支撑脚后移与身体前进同源于
+   * 同一个速度），窗口结束时已满权重，交还没有台阶。状态逻辑在
+   * `anim/locomotion-start.ts`，这里只留实例与结果。
+   */
+  const startS = createStartWindowState();
+  /** 每帧输入：预分配一份逐帧写字段，热路径不 new */
+  const stopSettleIn: StopSettleInput = {
+    dt: 0, attacking: false, speed: 0, knockActive: false,
+    realDrive: { speed: 0, phase: 0, localForward: 0, localRight: 0, stride: 0 },
+    drive: { speed: 0, phase: 0, localForward: 0, localRight: 0, stride: 0 },
+    cfg: gaitCfg, moveSpeed, legLength: v.legLength,
+    gaitPhase: 0, stride: 0, velX: 0, velZ: 0, grounded: true,
+    corePhase: 0, coreStanding: false,
+    dirF: 1, dirR: 1,
+  };
+  /** 移动接管的每帧输入（同上，预分配） */
+  const takeoverIn: MoveTakeoverInput = {
+    dt: 0, phase: 'idle', inStop: false, realSpeed: 0,
+    realDrive: { speed: 0, phase: 0, localForward: 0, localRight: 0, stride: 0 },
+    cfg: animCfg.attack.moveTakeover, gaitCfg, moveSpeed, legLength: v.legLength,
+    grounded: true, dirF: 1, dirR: 1,
+    gaitPose: {
+      legR: { pitchX: 0, rollZ: 0, kneeX: 0 },
+      legL: { pitchX: 0, rollZ: 0, kneeX: 0 },
+      pelvisX: 0, pelvisY: 0, pelvisRoll: 0, sideLean: 0,
+      armR: 0, armL: 0, strafe: 0, backward: 0,
+    },
+  };
+  // v0.9.341：`chestYaw` 搬进 `rig/spine-state.ts`。
 
   // ---- v9p：停步惯性 / 攻击相位基准（全部纯表现，不进 Core / 快照）----
-  /** 本段攻击跨步的起始相位（v9s.41：连段时接上一段停下的相位，不再每段重置） */
-  let attackPhaseBase = 0;
-  /** 上一帧实际输出的攻击相位：换段 / 换次攻击时用它接续，保证腿不跳 */
-  let attackPhasePrev = 0;
-  /** 是否已经有过一次攻击（第一刀没有「上一段」可接，对齐真实步态相位） */
-  let attackPhaseSeen = false;
-  /** 单调步序：每次起手 / 每段连击 +1。奇偶决定这一刀哪条腿领先。
-   *  不能用 comboIndex —— 3 连击后它回到 1，第 3 段与下一轮第 1 段同奇偶。 */
-  let attackStepIndex = 0;
-  /** 已处理的 Core attackId，用于识别「新的一段」（连击取消窗口提前接续也算新段） */
-  let lastAttackId = -1;
-  /** v9s.41：跨步偏移量的平滑值（前 / 侧 / 下沉）。段间靠它连续，段内包络不变。 */
-  let stepZ = 0;
-  let stepX = 0;
-  let stepDip = 0;
-  let wasAttacking = false;
-  /** 本帧停步惯性脉冲：前脚额外前伸量 / 身体前移量 / 骨盆下沉量（诊断用） */
-  let lastStopStep = 0;
-  let lastStopShift = 0;
-  let lastStopDip = 0;
-  /** v9q：本帧步态实际驱动速度（velocity + 击退冲量），供验收「被击退时下盘是否跟着动」 */
-  let lastGaitSpeed = 0;
-
-  // ---- v9s：停步下盘偏差消化窗口（全部纯表现层状态，不进 Core / 快照）----
-  //  'none'    正常移动，偏转目标系数 = 1
-  //  'blend'   进入过收相，正在把系数平滑压到 0
-  //  'settled' 已归零；保持 0 直到重新加速，防止 latRatio（方向比值）把偏转拉回来
-  let stopYawPhase: 'none' | 'blend' | 'settled' = 'none';
-  let stopYawDrain = 0;           // afterStop 模式：收相结束后的消化进度
-  let lastStopYawFade = 1;        // 本帧实际采用的系数（诊断用）
-  // 停步门控在本段之后才算完，淡出用上一帧的缓存状态（一帧延迟，指数平滑下无可见差）
-  let lastInStop = false;
-  let lastStopT = -1;
-  let lastGateResume = false;
-  let lastSpeed = 0;
-  let lastPrevSpeed = 0;
   /**
-   * v9s.54：胡子驱动用的上一帧读数（仅带胡子造型时有意义）。
+   * v9s.41 / v9s.142 · 攻击跨步的记账（步序、起点相位、段间步幅过渡）。
+   * 2026-11-15 随 `locomotion` 族搬进 `anim/locomotion.ts` —— 状态跟着逻辑走，
+   * 这里只留一个引用（外部还要读 `attackStepIndex`：跨步姿态与验收读数）。
+   */
+  const gaitAsmS = createGaitAssembleState();
+  /** 每帧装配输入：预分配一份逐帧写字段，热路径不 new */
+  const gaitAsmInput: GaitAssembleInput = {
+    realDrive: { speed: 0, phase: 0, localForward: 0, localRight: 0, stride: 0 },
+    attacking: false, attackId: -1, attackProgress: 0, attackBlend: 0, attackLunge: 0,
+    prevStride: 0, strideCfg: animCfg.stride, dtw: 0,
+  };
+  // v0.9.342：跨步位移（`stepZ/stepX/stepDip`）随 `2.0 combat` 搬进 `CombatStageState`。
+
+  /** v9s.54：胡子驱动用的上一帧读数（仅带胡子造型时有意义）。
    * 存的是**角色局部**的前 / 右速度分量和朝向角 —— 世界速度投影到局部，
    * 转身时纵向分量不会因为「人转了个方向」凭空产生一次假加速。
    */
-  let lastBeardF = 0;
-  let lastBeardR = 0;
-  let lastBeardYaw = 0;
-  /** v9s.54：呼吸相位（秒），只累加 dt，不读墙钟 —— 确定性快照才稳。 */
-  let breathT = 0;
-  /** v9s：本帧原地转身踏步脉冲强度（诊断用） */
-  let lastTurnStep = 0;
+
 
   // ---- v9s.55 · 待机斜跨站姿（纯表现层状态，不进 Core / 快照）----
   /** 斜跨参数（配置缺省 = null，整层关闭，几何逐字节回到旧待机） */
   const idleCfg = idleStanceConfig(gaitCfg);
-  /** 前脚是不是左腿：停步那帧按「最后踩出去的那只脚」锁定，之后保持不变 */
-  let idleFrontLeft = true;
-  /** 本帧斜跨权重 0..1（按速度平滑） */
-  let idleStanceW = 0;
-  /** 斜跨的独立计时器（秒）：驱动站立微摆，暂停时随 dt 冻结 */
-  let idleT = 0;
-  /** 本帧斜跨带来的骨盆下沉 / 重心侧移（在 IK 基准之后叠加，脚不跟着动） */
-  let idleSink = 0;
-  let idleShift = 0;
-  /** 本帧斜跨的下半身偏转（rad，叠在 hipYaw 上；站定时才非零） */
-  let idleHipYaw = 0;
+  /** 权重 / 计时 / 下沉 / 侧移 / 胯偏航收在 `posture` 族里（`anim/posture.ts`） */
+  const postureS = createPostureState();
 
   // ---- v9s.22 squash & stretch 状态（纯表现，不进 Core / 快照）----
-  /** 本帧输出的形变量（诊断用） */
-  let lastStretch: StretchPose = { ...NEUTRAL_STRETCH };
-  /** 命中 / 砍到底的冲击脉冲 0..1，指数衰减 */
-  let impactPulse = 0;
-  /** 上一帧挥击曲线值，用于检测「从高位回落」这个拐点 */
-  let prevSwingVal = 0;
-  /** v9s.22：副手握持诊断读数 */
-  let lastGrip = {
-    active: false, dist: 0, gy: 0, pitch: 0, joint: 0, grip: 1,
-  };
-  /** v9s.24：副握点沿柄的当前位置（NaN = 未初始化，下次握持从默认点起步） */
-  let gripSlide = NaN;
   /**
-   * v9s.24：腕部滞后状态。
+   * v0.9.345：两个跨帧量收进 `OverlayState`（`rig/overlay-stage.ts`）。
    *
-   * 为什么用「角速度差分 + 一阶平滑」而不是弹簧：弹簧是二阶系统，固定步长才稳定，
-   * 而这里 dt 会被暂停单步、时间缩放、掉帧改来改去。一阶指数平滑对任意 dt 都收敛，
-   * 且「滞后量」本身就是一阶低通的物理直觉（腕部阻尼大、跟手慢）。
+   * 它们每帧**整体赋值**（`ov.stretch = smoothStretch(...)`），裸 `let` 过不了文件边界 ——
+   * deps 捕获的是引用，赋新对象之后外部读到的还是上一帧那份。这是 `startWin` 踩过的坑，
+   * 所以先把它们对象化，再让 `2.9` 搬走。诊断读数与 `getStretch` 都改读这个对象。
    */
-  let wristPitch = 0;
-  let wristTwist = 0;
-  /** 本帧速度比（速度 / 移动速度上限），供腕部跑动拖拽用 */
-  let wristSpeedRatio = 0;
-  let prevArmPitch = NaN;
-  let prevTorsoYaw = NaN;
-  /** 上一帧的连击段号（变化即代表「换姿势」而不是「挥击」） */
-  let prevSeg = -1;
+  const overlayS = createOverlayState();
+  /**
+   * v9s.137 · 手部 / 腕部状态组（v0.9.342 起定义在 `rig/combat-state.ts`）。
+   *
+   * 腕部滞后、副手握点、上一帧手臂角度是同一条链上的一串量：解算顺序是
+   * 「副握点 → 腕部滞后 → 肩/肘」，任一环的缓存值都要留给下一帧。
+   */
+  const handS: HandState = createHandState();
 
-  // ---- v9s.23 挥击身体 / 肩部状态（纯表现，不进 Core / 快照）----
-  /** 上一帧解出的挥击姿态：段切换时作为插值起点，消掉「上段收势 → 下段起手」的单帧跳变 */
-  let swingPose: SwingPose | null = null;
-  /** 段切换瞬间冻结的起点姿态 */
-  let swingFrom: SwingPose | null = null;
-  let swingSeg = 0;
-  /** 段间过渡进度 0..1 */
-  let swingFade = 1;
-  /** v9s.31：本次换段冻结的混合时长（秒）—— 按两段姿态差自动算，不逐帧重算 */
-  let swingSpan = 0.1;
+  // 挥击跨帧状态：初始化与收招复位共用一张表（`anim/swing-state.ts`）。
+  const swingS = createSwingState();
   /**
-   * v9s.28：clip-lab 专用的「直接指定剪辑时间轴 0..1」覆盖。
+   * v0.9.333 · 剪辑标记的**两条扫掠轨迹**（机制见 `core/clip-marks.ts`）。
    *
-   * 正常游戏里剪辑 t 由 `swingCurve(attackProgress)` 映射（蓄势 → 挥出 → 保持 → 收势），
-   * 工具若也把 attackProgress 当 t 用，就会在 t=0.5 时实际采样到 t=1 那一帧 —— 改关键帧
-   * 看着没反应。设置本值后 solveSwingFor 直接用它当 t，工具调动作才和真实链路同一语义。
-   * 只由 `__harness.clipLab` 写入，正常游玩恒为 null。
+   * 为什么是两条而不是一条：战斗层与派生招的进度口径不同（`posePhaseU(combat)` 对
+   * `link.progress`），共用一个游标会互相 reset。两条各自独立，跨过的标记投进同一条队列。
+   *
+   * 队列**只装名字**：动画层不知道谁会消费，消费者也不知道标记写在第几帧。
+   * 现在还没有认领方（音效 / 技能事件都还没接），所以由 `takeClipMarks()` 取走；
+   * 没人取时按上限丢弃并计数 —— 「忘了接」要能看出来，而不是无声堆积。
    */
-  let clipLabT: number | null = null;
-  /** 本帧实际采用的肩部位移（诊断用） */
-  let lastShoulder = { lx: 0, ly: 0, lz: 0, rx: 0, ry: 0, rz: 0 };
-  /** 本帧挥击层要求的剑身仰角（null = 用武器默认挂点） */
-  let swingBladePitch: number | null = null;
-  /** v9s.26：本帧副手武器挂点仰角（null = 用副手默认挂点） */
-  let swingBladePitchOff: number | null = null;
-  /** v9s.29：本帧刃面滚转 / 刃身外撇（主手与副手各一份；null = 回默认，刃面朝侧面、不外撇） */
-  let swingBladeTwist: number | null = null;
-  let swingBladeTwistOff: number | null = null;
-  let swingBladeYaw: number | null = null;
-  let swingBladeYawOff: number | null = null;
-  /** 本帧主挥手：决定按哪条手臂链反解挂点 */
-  let swingLead: 'R' | 'L' = 'R';
-  /** 本帧整体转体（rootYaw + spinYaw），供 swingDebug 读 */
-  let lastRootTurn = 0;
+  const markSweeps = { combat: createMarkSweep(), link: createMarkSweep() };
+  const markQueue: FiredMark[] = [];
+  let markOverflow = 0;
+  const MARK_QUEUE_MAX = 64;
+
+  function enqueueMarks(track: FiredMark['track'], list: readonly ClipMark[]): void {
+    for (const m of list) {
+      if (markQueue.length >= MARK_QUEUE_MAX) {
+        markOverflow += 1;
+        continue;
+      }
+      markQueue.push({ track, t: m.t, name: m.name, value: m.value });
+    }
+  }
+
+  /**
+   * v9s.137 · 派生招（link）剪辑状态组。
+   *
+   * 派生招不进 `combat.phase`（`combatPoseW` 恒为 0），所以它需要自己的一套权重与
+   * 调试读数，否则剪辑里写的剑身角度会被待机仰角顶掉。这组量与 `SwingState` 分开：
+   * 它们是**两条并行的姿态来源**，合并会掩盖「同一帧两个来源取 max」这个关键语义。
+   */
+  type LinkClipState = {
+    /**
+     * v9s.129 · 派生招剪辑的剑身权重 0..1（0 = 无派生招姿态）。
+     *
+     * 剑身仰角反解（`applyBladeTarget`）只认 `combatPoseW`，于是剪辑里写的 bladePitch
+     * 会被待机仰角顶掉 —— 手臂在挥、剑却钉在固定角度，读起来没张力。这里给派生招
+     * 一条独立权重，反解时取两者最大值。
+     */
+    linkBladeW: number;
+    /** v9s.129：本帧实际采样的派生招剪辑（调试 / 验收用，实例内、不被同屏 NPC 覆盖） */
+    linkDbgKind: string;
+    linkDbgT: number;
+    linkDbgW: number;
+    linkDbgBladePitch: number | null;
+    /** v9s.129：剑身反解调试读数 */
+    bladeDbg: { wBlend: number; e: number; chain: number; mountX: number };
+    /** v9s.131：副手（盾）反解读数 —— mountX 是挂点角，chain 是手臂链俯仰 */
+    offBladeDbg: { mountX: number; chain: number; wBlend: number };
+  };
+
+  const linkS: LinkClipState = {
+    linkBladeW: 0,
+    linkDbgKind: '',
+    linkDbgT: 0,
+    linkDbgW: 0,
+    linkDbgBladePitch: null,
+    bladeDbg: { wBlend: 0, e: 0, chain: 0, mountX: 0 },
+    offBladeDbg: { mountX: 0, chain: 0, wBlend: 0 },
+  };
+  /** v9s.170：按武器 id 读档案；表里没有的武器 = 缺省性格（近战 / 有刃 / 无盾）。 */
+  const traitsOfWeapon = (w: string | null | undefined): WeaponTraits =>
+    (w && weaponTraits?.[w]) || DEFAULT_WEAPON_TRAITS;
+  /** 哪些武器走「平板盾」反解 —— 由档案的 `shield` 声明，不认武器 id。 */
+  const shieldWeaponSet = new Set<string>(
+    Object.keys(weaponTraits ?? {}).filter((w) => weaponTraits![w].shield),
+  );
+  /**
+   * 有刃的武器。表缺省 = 不限制（与旧版「只排除 staff / bow」等价）；
+   * 给了表就严格按 `blade` 判定。
+   */
+  const bladeWeaponSet = weaponTraits
+    ? new Set<string>(Object.keys(weaponTraits).filter((w) => weaponTraits[w].blade))
+    : null;
+  /**
+   * v0.9.325 · 挂点档案查表器。
+   *
+   * 以前这里是五个函数、四份 `if (w === 'greatsword')` 副本，还靠注释互相提醒
+   * 「与 applyMountPose 的 rp 保持一致」。现在一张表，由语义（traits）推出，
+   * 见 `rig/weapon-mount.ts`。加武器不改这里。
+   */
+  const mountProfile = createMountLookup(mountCfg, traitsOfWeapon, weaponView);
+  /** v9s.131：盾面反解用的临时量（每帧复用，不分配） */
+  const _sqFollow = new THREE.Quaternion();
+  const _sqTarget = new THREE.Quaternion();
+  const _sqWrist = new THREE.Quaternion();
+  const _sqUpper = new THREE.Quaternion();
+  const _sqTilt = new THREE.Quaternion();
+  /** v9s.150：盾面侧旋（绕世界 Y）的临时四元数 */
+  const _sqSweep = new THREE.Quaternion();
+  /** v9s.169：盾面「跟随小臂」与「绕法线滚转」的临时量 */
+  const _svArm = new THREE.Vector3();
+  const _svZ = new THREE.Vector3(0, 0, 1);
+  const _sqRoll = new THREE.Quaternion();
+  const _svFwd = new THREE.Vector3();
+  const _svUp = new THREE.Vector3(0, 1, 0);
+  const _svSide = new THREE.Vector3();
+  /**
+   * v0.9.394：腕部第 3 轴的临时量。
+   *
+   * `_svLocalY` 是 `hand` 的**局部** +Y（骨长轴的负向）—— 复用它转手就是旋前 / 旋后。
+   * 不复用 `_svUp`：那个代表「世界 Y」，语义不同，有人改它会串到盾面的侧旋上。
+   */
+  const _svLocalY = new THREE.Vector3(0, 1, 0);
+  const _sqSpin = new THREE.Quaternion();
+  /**
+   * v0.9.395：grip 层「安装 × 动画」分层的临时量。
+   *
+   * `_svX` 是 grip 的局部 +X（刀身厚度方向）—— `bladeTilt` 绕它转 = 刀尖前后压。
+   * `_svLocalY` / `_svZ` 分别对应 `bladeTwist`（绕长轴）与 `bladeYaw`（外撇）。
+   * 三个轴与 euler 的 `rotation.set(x, y, z)`（order XYZ）一一对应，所以
+   * `q_anim` 在 tilt = 0 时与旧 euler 逐位相同。
+   */
+  const _svX = new THREE.Vector3(1, 0, 0);
+  const _qGripAnim = new THREE.Quaternion();
+  const _qGripInstall = new THREE.Quaternion();
+  /**
+   * v0.9.395：`bladeTilt` 的**调试偏置**（rad，恒 0 = 逐帧不变）。
+   *
+   * 与 `handS.wristSpin` 同一个用途：通道已开、剪辑还没写，实机要拨一个角度才能
+   * 判断「武器与手掌的俯仰差」是不是想要的东西。不做成剪辑通道的默认值，
+   * 是因为它不该进数据 —— 它只是验收用的旋钮。
+   */
+  const gripDbg = { tilt: 0 };
+  const _smBasis = new THREE.Matrix4();
+  const _seTmp = new THREE.Euler();
+  /**
+   * v0.9.397：主手挂点「链俯仰」的两种口径（诊断 + 开关）。
+   *
+   * 旧口径是**欧拉分量和**（`躯干 total.x` + 肩 x + 肘 x），新口径是**腕的世界俯仰**
+   * （`wrist.matrixWorld` 的 YXZ 分解 x）。两者只在「全部是纯俯仰」时相等；一旦躯干
+   * 或手臂带扭转，前一段的 yaw 会把后一段的俯仰轴转走，分量和就不再是几何角。
+   *
+   * `mode` 缺省仍是 `'euler'`。**`'quad'` 试过，被否决**（v0.9.398）：用 YXZ 分解
+   * 取腕的世界俯仰，在「举顶」这种腕 yaw 很大的姿态下会选到另一支 —— 大剑段 3
+   * 起手实测 `chainNew = −24.2°`，而正确补偿量是 `−156.4°`，剑身从 87.2° 掉到 −44.4°
+   * （剑尖从头顶 1.89m 掉到 0.43m）。换成 swing-twist 绕 X 分解同样不稳定（跳 15°→178°）。
+   * 结论：`chain` 是**欧拉体系的产物**，腕的姿态里 yaw 占主导时不存在等价的标量。
+   */
+  const bladeSolveDbg = {
+    mode: 'euler' as 'euler' | 'quad',
+    e: 0, chainOld: 0, chainNew: 0,
+    /** 本帧实际剑身世界仰角（`readBlade` 量出来的，非意图值） */
+    actual: 0,
+  };
+  const _seWrist = new THREE.Euler();
+  // v0.9.341：`6.6` 挂点约束的临时量随该段搬进 `rig/spine-stage.ts`。
+  /** 挂点约束的逐帧读数（`socketDebug` 暴露；解算为零时也保留上一帧的值） */
+  const socketS = { rule: 'free' as string, w: 0, devDeg: 0, target: false };
+  // 本帧整体转体（rootYaw + spinYaw）已并入 `swingS.lastRootTurn`。
 
   // ---- v8c 程序动画分层状态（全部纯表现，不进入 Core / 快照）----
-  /** 攻击姿态混合系数 0..1：指数平滑进出攻击，避免下盘姿态单帧跳变 */
-  let attackBlend = 0;
-  /**
-   * v9s.29 · 战斗姿态进出权重 0..1（交叉淡入淡出）。
-   *
-   * attackBlend 只驱动「下盘 / 跨步」的淡入淡出；上半身与手臂一直是硬切 ——
-   * 待机 → 起手、收招 → 待机都是单帧换姿势（用户反馈的「直接跳帧」）。
-   * 这里另起一个权重，作用在**上半身骨架**上：每帧先把「不打这一击会是什么姿态」
-   * 记下来（= 步态算出来的待机姿态），写完战斗姿态后按权重混合回去。
-   */
-  let combatPoseW = 0;
-  /** 本帧「挥击跨步写腿」的权重 = lowerBodyWeight × attackBlend；默认 0 = 完全过滤 */
-  let attackLegWeight = 0;
-  /** 本帧步态对下盘的权重（诊断用） */
-  let lastGaitScale = 1;
-  /**
-   * v9s.33：本帧「真实步态接管腿部」的平滑权重 0..1。
-   * 攻击期间玩家仍能移动（30% 移速），但腿停在攻击跨步姿态 → 脚被 IK 钉住、
-   * 身体平移，读作下盘滑行。按速度淡入真实步态即可，见 update() 里的说明。
-   */
-  let legTakeoverSm = 0;
-  /** v9s.33：本帧平衡读数（null = 未开启 / 无骨架） */
-  let lastBalance: BalanceResult | null = null;
-  /**
-   * v9s.33：自动重心偏移（米，身体局部 X）。一帧延迟的反馈回路：
-   * 本帧末尾量出质心偏向哪边，下一帧把骨盆往回收一点。
-   *
-   * 为什么不是「加大另一侧手臂配重」：实测手臂外展 40° 只能把质心拉回 ~2mm
-   * （臂 5kg / 体重 70kg，力臂 0.42m），几乎量不出来；而骨盆带着整个上半身
-   * 平移 1cm 就是实打实的 1cm 质心位移。真人被推时也是先「撤胯 / 压重心」，
-   * 手臂只是跟着甩 —— 这里按物理上真正有效的那一层来做。
-   */
-  let balanceShift = 0;
-  let lastLatDeficit = 0;
-  let balanceBodyX = NaN;
-  let balanceBodyZ = NaN;
-  /** 本帧喂给 solveGait 的四个等效驱动量（诊断用） */
-  let lastDrive: GaitDrive = { speed: 0, phase: 0, localForward: 0, localRight: 0 };
-  /**
-   * v9s.43：前后 / 左右摆腿的**驱动符号**（−1..1，线性，未做形状映射）。
-   * 硬符号在速度穿过 0 时会一帧取反 = 整条腿位镜像（实测单帧腿角跳 1.2 rad）；
-   * 这里按 `gaitCfg.dirFlipSec` 逐帧推进，交给 `solveGait` 用 smoothstep 收放摆幅。
-   * 初值取 +1：出生时站在待机姿态，第一帧即使方向相反也只是多淡 0.16s，无跳变。
-   */
-  let dirDriveF = 1;
-  let dirDriveR = 1;
-  /** v9n：本帧实际写入双腿的姿态（诊断用） */
-  let lastLegs = { lp: 0, lr: 0, rp: 0, rr: 0 };
-  /** 不传 coreTime 时（单测）使用的本地时间累加器 */
-  let localTime = 0;
-  /** 本帧使用的 Core 时间（诊断 remaining 用） */
-  let lastNow = 0;
-  let prevGrounded = true;
-  let prevVy = 0;
-  let pulseKind: 'none' | 'land' | 'jump' = 'none';
-  let pulseStart = 0;
-  let pulseDuration = 0;
-  let pulseStrength = 0;
-  let pulseCompress = 0.3;
-  let lastImpactVy = 0;
+  const combatS = createCombatLayerState();
 
   /**
-   * 按武器设置握持挂点的 pitch（剑从 +Y 转向 +Z 前方）。
+   * 质心平衡：**一帧延迟**的重心反馈回路。
    *
-   * v9s.30：**不再在挂点上写 yaw**。欧拉 XYZ 序下 rz 先把长轴从 Y 轴偏出去，
+   * 本帧末尾量出质心偏向哪边（`lastBalance`），下一帧把骨盆往回收一点（`balanceShift`）。
+   * `balanceBodyX/Z` 是上一帧的躯干位置，用来差分出水平速度 —— 同一个回路里的几个缓存，
+   * 放在一起才不会出现「清了其中两个、忘了第三个」这类改一半的 bug。
+   */
+  const balanceS: BalanceState = {
+    lastBalance: null, balanceShift: 0, lastLatDeficit: 0,
+    balanceBodyX: NaN, balanceBodyZ: NaN,
+  };
+
+  const driveS: GaitDriveState = {
+    lastDrive: { speed: 0, phase: 0, localForward: 0, localRight: 0 },
+    dirDriveF: 1, dirDriveR: 1,
+    dirSignF: 1, dirSignR: 1, signHoldF: 0, signHoldR: 0,
+    lastLegs: { lp: 0, lr: 0, rp: 0, rr: 0 },
+  };
+
+  /**
+   * 帧时钟在 `rig/lower-motion.ts` 的 `LowerClock` 里（`localTime` = 不传 coreTime 时
+   * 单测用的累加器，`lastNow` = 本帧 Core 时间，诊断 `remaining` 用）。
+   */
+
+  /**
+   * 跳跃 / 落地蓄力缓冲的**事件检测**（v9s.142：从 `update()` 整段搬出，验证拆函数范式）。
+   *
+   * 只检测 grounded 边沿、只写 `pulseS`，不改任何 Core 状态 —— 所以可以放心按「输入
+   * （c.grounded / c.velocity.y）+ 时钟（now）→ 脉冲状态」来读。落地那一帧 Core 已经把
+   * velocity.y 置 0，冲击强度必须取上一帧记下的 `pulseS.prevVy`。
+   *
+   * @param now 游戏时间（Core 的 world.time；单测没传 coreTime 时是本地累加值）
+   * @returns 本帧脉冲强度 0..1（0 = 无缓冲），供姿态层叠加
+   */
+  function stepLandPulse(c: CharacterState, now: number): number {
+    const landCfg = animCfg.landing;
+    // ---- v8c 跳跃 / 落地蓄力缓冲：只检测 grounded 边沿，不改任何 Core 状态 ----
+    if (!landCfg.enabled) {
+      pulseS.pulseKind = 'none';
+      pulseS.pulseStrength = 0;
+    } else if (pulseS.prevGrounded && !c.grounded) {
+      // 起跳瞬间的预备下蹲（「蓄力」），强度可热调到 0 只保留落地缓冲
+      pulseS.pulseKind = 'jump';
+      pulseS.pulseStart = now;
+      pulseS.pulseDuration = landCfg.anticipationDuration;
+      pulseS.pulseStrength = Math.max(0, landCfg.jumpAnticipation);
+      pulseS.pulseCompress = 0.32;
+    } else if (!pulseS.prevGrounded && c.grounded) {
+      pulseS.pulseKind = 'land';
+      pulseS.pulseStart = now;
+      pulseS.pulseDuration = landCfg.duration;
+      pulseS.pulseStrength = landingImpactScale(pulseS.prevVy, landCfg);
+      pulseS.pulseCompress = landCfg.compressRatio;
+      pulseS.lastImpactVy = pulseS.prevVy;
+    }
+    // 复位会把 world.time 归零：时间倒退时作废当前脉冲，避免负进度
+    if (now < pulseS.pulseStart) {
+      pulseS.pulseKind = 'none';
+      pulseS.pulseStrength = 0;
+    }
+    pulseS.prevGrounded = c.grounded;
+    pulseS.prevVy = c.velocity.y;
+    return pulseValue(
+      now, pulseS.pulseStart, pulseS.pulseDuration, pulseS.pulseStrength, pulseS.pulseCompress,
+    );
+  }
+
+  /**
+   * 落地 / 起跳的压缩脉冲：一次脉冲的**时间窗 + 形状**。
+   *
+   * 这几个量必须同时写（起点、时长、强度、压缩比、类型），少写一个就会出现「脉冲在跑
+   * 但强度还是上一跳的」这类跨事件串味 —— 它们描述的是同一次事件，收进对象后
+   * `pulseS.pulseKind` 就能断言这一组是完整的。
+   */
+  type PulseState = {
+    pulseKind: 'none' | 'land' | 'jump';
+    /** 脉冲起点（Core 时间，秒） */
+    pulseStart: number;
+    pulseDuration: number;
+    pulseStrength: number;
+    /** 压缩比（0..1，越大蹲得越深） */
+    pulseCompress: number;
+    /** 触发落地时读到的落地前垂直速度（m/s，负 = 下落；诊断用） */
+    lastImpactVy: number;
+    /**
+     * 上一帧的 grounded / velocity.y —— 边沿检测的唯一依据。
+     * 落地那一帧 Core 已经把 velocity.y 置 0，冲击强度只能取上一帧记下的值，
+     * 所以这两个量是脉冲的**输入**，跟着脉冲状态一起放（不再散在 update 里当裸 let）。
+     */
+    prevGrounded: boolean;
+    prevVy: number;
+  };
+
+  const pulseS: PulseState = {
+    pulseKind: 'none', pulseStart: 0, pulseDuration: 0,
+    pulseStrength: 0, pulseCompress: 0.3, lastImpactVy: 0,
+    prevGrounded: true, prevVy: 0,
+  };
+
+  /**
+   * 按武器设置握持挂点的 pitch（剑从 +Y 转向 +Z 前方）+ 双手内收。
+   *
+   * v9s.30：**不在挂点上写 yaw**。欧拉 XYZ 序下 rz 先把长轴从 Y 轴偏出去，
    * 仰角变成 `asin(cos(z)·cos(θ))` —— 上限只有 90° − z，大剑举顶要 92.8° 时
-   * 永远差一截（实测 78°）。外张改由 grip 的 `swordCantDeg` 承担（那是刀身自己的
-   * 坐标系，只把刀尖推向体侧，不参与仰角），于是 `mount.rotation.x` 单轴即可
-   * 覆盖 −90°~+90° 以外的全部角度。
+   * 永远差一截（实测 78°）。外张改由 grip 的外撇角承担（那是刀身自己的坐标系，
+   * 只把刀尖推向体侧，不参与仰角），于是 `mount.rotation.x` 单轴即可覆盖全程。
+   *
+   * v0.9.325：五个数全部来自 `mountProfile(w)`（`rig/weapon-mount.ts`）。
+   * 这里原本是五个 `if (w === 'xxx')` 分支 + 一条 `w === 'greatsword'` 的三元。
    */
   function applyMountPose(w: WeaponId): void {
     const d = Math.PI / 180;
-    const m = mountCfg;
-    let rp = 0;
-    let rz = 0;
-    let lp = 0;
-    let lz = 0;
-    if (w === 'sword-shield') {
-      rp = m.swordPitchDeg * d;
-      lp = m.shieldPitchDeg * d;
-    } else if (w === 'dual-swords') {
-      rp = m.swordPitchDeg * d;
-      lp = m.swordPitchDeg * d;
-    } else if (w === 'greatsword') {
-      rp = m.greatswordPitchDeg * d;
-      // 左手握柄沿剑身方向（与右手同 pitch），双手持握时左手套在下段柄上
-      lp = m.greatswordPitchDeg * d;
-    } else if (w === 'staff') {
-      rp = m.staffPitchDeg * d;
-    } else {
-      lp = m.bowPitchDeg * d;
-    }
-    mountR.rotation.set(rp, 0, rz);
-    mountL.rotation.set(lp, 0, lz);
+    const p = mountProfile(w);
+    mountL.rotation.set(p.mainPitchDeg * d, 0, 0);
+    mountR.rotation.set(p.offPitchDeg * d, 0, 0);
     // v9s.22：双手武器把武器本体往身体中线挪一点。
     // 方块人肩距 0.6、单臂只有 0.42，武器挂在体外侧时副手永远够不到；
-    // 内收 9cm 后副手 IK 才可能真正握到柄上（而不是停在臂展处指着刀柄）。
-    mountR.position.x = w === 'greatsword'
-      ? -Math.max(0, mountCfg.twoHandInsetX ?? 0)
-      : 0;
+    // 内收之后副手 IK 才可能真正握到柄上（而不是停在臂展处指着刀柄）。
+    weaponProps.setOffHandInset(-p.insetX);
   }
 
   function setWeapon(w: WeaponId): void {
-    if (w === currentWeapon) return;
-    currentWeapon = w;
+    if (w === weaponS.currentWeapon) return;
+    weaponS.currentWeapon = w;
     for (const id of Object.keys(parts) as WeaponId[]) {
       parts[id].right.visible = id === w;
       parts[id].left.visible = id === w;
     }
     applyMountPose(w);
-    // 换武器时复位所有一次性姿态
-    bowModel.drawString.position.z = -0.06;
-    arrowModel.position.z = 0;
-    staffModel.orb.scale.setScalar(1);
-    upper.rotation.y = 0;
+    // 换武器时复位所有一次性道具姿态（弓弦 / 箭 / 法球）
+    resetWeaponProps(weaponProps);
+    /**
+     * v0.9.335：把**所有**武器模型的挂点姿态复位到持握基准。
+     *
+     * 挂点约束（`6.6 socket`）只对当前武器解算，换走之后那把武器的局部四元数会留着
+     * 上一帧的解 —— 它不可见，但逐帧对拍会把它算进骨架树，于是「已经换走」的帧整段
+     * 变红，看起来像姿态漂了。复位比「靠下一次 applySheath(0) 顺手写回」可靠：
+     * 收纳关闭时那条路径根本不会跑。
+     */
+    for (const id of Object.keys(parts) as WeaponId[]) {
+      parts[id].right.quaternion.copy(partBaseL[id]!.q);
+      parts[id].left.quaternion.copy(partBaseR[id]!.q);
+    }
+    // 躯干偏航的复位由每帧 `1.0 reset`（`rig-base.ts` 的 `upper.ry`）负责，
+    // 这里原本还有一句 `upper.rotation.y = 0` —— 它只会影响骨骼、随即被复位覆盖，
+    // 却是「谁在写 upper」清单上的第 N 条。删掉，躯干从此只有一个写入点。
   }
   setWeapon('sword-shield');
+
+  /**
+   * v9s.95：身体合批 —— 40 多个方块各自一个 drawcall（实测主角 54 个 / 全场景 107 个），
+   * 这里把它们烘成一个 SkinnedMesh：每个原 Mesh 当作一根骨，顶点全权重绑自己。
+   * 动画层不用改（写的还是那些节点的 position / scale），形状也不变 ——
+   * 只是「一个 box 一次画」变成「一具身体一次画」。
+   *
+   * 武器**不合并**：它要在左右手之间换挂点、按收纳权重单独显隐，
+   * 合进去就只能靠权重 0 隐藏，改动面反而更大。每把武器只有 5~7 个零件，
+   * 而且同时只显示一把。
+   */
+  // v9s.112：断肢分段。节点名与 dummy-rig 一致（upper / headPivot / shoulderR,R / hipR,R），
+  // 断肢时按段清零蒙皮权重 + 按当前姿态烘静态几何。
+  const SEG_NAMES = ['upper', 'headPivot', 'shoulderR', 'shoulderL', 'hipR', 'hipL'];
+  const segmentOf = (m: THREE.Mesh): string[] => {
+    const out: string[] = [];
+    for (let o: THREE.Object3D | null = m; o; o = o.parent) {
+      if (o !== m && SEG_NAMES.includes(o.name)) out.unshift(o.name);
+      if (o === root) break;
+    }
+    return out;
+  };
+  const bodySkin = animCfg.skinMerge === false
+    ? null
+    : mergeBodySkin(
+      root,
+      [gripL, gripR],
+      new THREE.MeshLambertMaterial({ vertexColors: true }),
+      // 挂 pelvis 而不是 root：保持「root 只有一个子节点（骨盆）」这条层级契约
+      pelvis,
+      4,
+      'bodySkin',
+      segmentOf,
+    );
 
   // 受击闪色：一次性收集全部 Lambert 材质引用，避免每帧遍历场景图
   const flashMats: THREE.MeshLambertMaterial[] = [];
@@ -1292,6 +1820,16 @@ export function createVoxelRig(
     }
   });
   const hurtColor = new THREE.Color(hurtCfg.flashColor);
+  /**
+   * v0.9.343 · 材质桥（`rig/material-fx.ts`）：动画层**唯一**被允许碰材质的地方。
+   *
+   * 主角只有「受击闪」一路（`tint` 恒 0），假人多了「点我切模式」的专属色余辉。
+   * 两副骨架共用同一座桥 —— 差别只在构造时交进来的配色与每帧两路权重。
+   */
+  const materialFx = createMaterialBridge(flashMats, {
+    hurt: hurtColor,
+    tint: new THREE.Color(0, 0, 0),
+  });
 
   /**
    * v8f 分层受击：把 solveHurtPose 解出的「一层一个量」写到对应骨骼节点。
@@ -1310,9 +1848,7 @@ export function createVoxelRig(
     lastHurtPose = pose;
 
     // 上半身：绕腰倾斜（骨架重构后天然绕腰，不再绕脚底掀翻整个人）
-    upper.rotation.x += pose.upperPitch;
-    upper.rotation.z += pose.upperRoll;
-    upper.rotation.y += pose.upperYaw;
+    addTorso(torsoPose, pose.upperPitch, pose.upperYaw, pose.upperRoll, 'hurt');
     // v8g：旧版 shift=0.26/0.34 在 knock（大剑重击）时把整个上半身平移约 0.28m，
     // 躯干下沿直接离开骨盆 —— 用户反馈「大剑重击时身体会离开腿」。
     // 诊断量 pose.upperShift 保持原值（比例语义不变），只在写节点时缩放 + 单轴限幅，
@@ -1320,29 +1856,60 @@ export function createVoxelRig(
     const s = clamp(Number.isFinite(hurtCfg.upperShiftScale) ? hurtCfg.upperShiftScale : 1, 0, 1);
     const m = Number.isFinite(hurtCfg.maxUpperShift)
       ? Math.max(0, hurtCfg.maxUpperShift) : Number.POSITIVE_INFINITY;
-    upper.position.x += clamp(pose.upperShiftX * s, -m, m);
-    upper.position.z += clamp(pose.upperShiftZ * s, -m, m);
+    // v0.9.336：写**语义槽**（`framePose.torsoShift`），不再直接加在 `upper.position` 上。
+    // 直写节点的三处代价：层权重管不到（快照混合只覆盖骨骼的四元数 / 位置，而这笔
+    // 写在层内的节点上、下一次 applyPose 也不还原它）、`AnimPose` 的快照里看不见它、
+    // 换体型时也没人给它乘系数。落盘统一在 `applyPose()`（`rig/pose-apply.ts`）。
+    framePose.torsoShift.x += clamp(pose.upperShiftX * s, -m, m);
+    framePose.torsoShift.z += clamp(pose.upperShiftZ * s, -m, m);
+
+    // v0.9.337：闪白改成写**表现通道**（`fx.flash`），不再在这里碰材质。
+    // 旧写法 `for (const m of flashMats) m.emissive.copy(...)` 是「动画层直接设置材质」，
+    // 它绕开层权重 / 快照 / 跨骨架缩放，也把一件和骨架无关的事焊进了人类体素 rig。
+    // 取 `max` 而不是 `+=`：强度是「最强的那一个来源」，不是可叠加的量。
+    framePose.fx.flash = Math.max(framePose.fx.flash, pose.flash);
 
     // 骨盆：整体重心小幅偏离 + 屁股向后 + 下沉（上下半身由层级自动联动）
-    pelvis.position.x += pose.comX;
-    pelvis.position.z += pose.comZ - pose.pelvisBack;
-    pelvis.position.y -= pose.drop;
-
-    // 下盘反向补偿：屁股后坐 / 下沉时脚少跟一点，避免被拖着走。
-    // legacy 对照路径下 lowerScale 视为 0 → 脚完全不动，精确复现旧版「腿钉死」。
-    const ls = pose.legacy ? 0 : clamp(hurtCfg.lowerScale, 0, 1);
-    lower.position.z += pose.pelvisBack * (1 - ls);
-    lower.position.y += pose.drop * (1 - ls);
+    // 写语义通道（`hipsP`），不写骨骼 —— 落盘统一在 `flushPelvis()`。
+    // `* pelvisScale`：这三笔是 `hurt.*` 的配置米（`comShift` / `drop` 都按标准体型调的），
+    // 换体型要等比（`rig/apply.ts` 文件头「口径的第二层」）。
+    // 重心偏移 / 后坐 / 下沉 + 下盘反向补偿 + 侧移踉跄：**一整段**在两套骨架间共用
+    // （假人 `dummy-rig` 调的是同一个函数），见 `rig/apply.ts` 的 `applyHurtPelvis`。
+    applyHurtPelvis(
+      pelvisAccum, hipsP, pose,
+      motion.hipYaw + postureS.hipYaw, hurtCfg.lowerScale, pelvisScale,
+    );
 
     // 腿屈膝 + 髋前倾吸收冲击；legacy 时这些量恒 0
-    legL.joint.rotation.x += pose.knee;
-    legR.joint.rotation.x += pose.knee;
-    legL.root.rotation.x -= pose.hip;
-    legR.root.rotation.x -= pose.hip;
-    armL.root.rotation.x += pose.arm;
-    armR.root.rotation.x += pose.arm * 0.8;
+    addJoint(kneeRj, pose.knee, 0, 0);
+    addJoint(kneeLj, pose.knee, 0, 0);
+    addJoint(hipRj, -pose.hip, 0, 0, HIP_ORDER);
+    addJoint(hipLj, -pose.hip, 0, 0, HIP_ORDER);
+    // 手臂左右不对称：命中侧多甩开、对侧收拢护住（base + 半幅 asym）
+    editJoint(shR, SHOULDER_ORDER, (e) => { e.x += pose.arm + pose.armAsym * 0.5; });
+    editJoint(shL, SHOULDER_ORDER, (e) => { e.x += pose.arm * 0.8 - pose.armAsym * 0.5; });
+  }
 
-    for (const m of flashMats) m.emissive.copy(hurtColor).multiplyScalar(pose.flash);
+  /**
+   * v0.9.337 · **材质桥**：动画层唯一被允许「碰材质」的地方。
+   *
+   * 分工：
+   *
+   * ```
+   * 层 / 剪辑（数据）   写 pose.fx.flash（0..1）
+   * 本函数（落盘）      emissive = hurtColor × flash
+   * ```
+   *
+   * 为什么值得单开一个函数而不是留一行在 `applyHurt` 里：留在层里就等于
+   * 「受击层知道有 `MeshLambertMaterial` 这回事」。换骨架（四足 / 蜘蛛）、换渲染器
+   * （PBR / toon），要改的是**这一座桥**，不是受击层。而且「写材质」与「算姿态」
+   * 在职责上是两件事：前者是表现，后者是动作。
+   *
+   * 每帧无条件写：不受击时 `flash = 0`，等价于把上一帧的发光抹掉 —— 这正是旧行为
+   * （`applyHurt` 每帧都跑、`solveHurtPose` 在无受击时返回 `flash: 0`）。
+   */
+  function applyMaterialFx(): void {
+    materialFx.apply({ tint: 0, hurt: framePose.fx.flash });
   }
 
   /**
@@ -1354,99 +1921,55 @@ export function createVoxelRig(
    * 现在 active 末 swing ≈ 0.9，命中那一帧手臂、躯干、刀光基本同时到位。
    */
   /**
-   * v9s.55 · 本帧的「剪辑时间轴」0..1（0 = 蓄势满，1 = 挥出满）。
-   *
-   * 用阶段与阶段内进度决定，而不是从 attackProgress 反推：`attackProgress` 把
-   * windup / active / recovery 三段按**时长**压成 0..1，而剪辑的关键帧是**动作弧线**
-   * 上的位置，两者不是一条线性关系（剑盾 windup 只有 0.09s，占整段 20%，却要独享
-   * 蓄势帧）。按阶段取才能让「蓄势 → 挥出 → 保持」与 Core 的判定节奏严格对齐。
-   */
-  function posePhaseU(combat: CombatState): number {
-    const t = combat.timings;
-    const total = t.windup + t.active + t.recovery;
-    // 夹具 / clip-lab 只写 phase + attackProgress（timings 全 0）时退回旧的刻度曲线，
-    // 否则「progress 0.45 = 已挥出满」这类基于绝对刻度的读数会全部失准。
-    if (!(total > 1e-4)) return clamp((swingCurve(combat.attackProgress) + 1) / 2, 0, 1);
-    // 直接由 attackProgress 换算成「动作本体已走过的时间」，再按阶段切分。
-    // 不用 phaseTimer 是因为它只在 Core 的推进里同步，夹具 / clip-lab 只写
-    // attackProgress 时两者会脱节 —— 姿态采样必须只依赖一个真实来源。
-    const elapsed = clamp(combat.attackProgress, 0, 1) * total;
-    if (elapsed <= t.windup) return 0;                       // 蓄势帧
-    const inActive = elapsed - t.windup;
-    // 挥出在 active 的前 70% 完成、后 30% 保持满幅：`cancelWindow`（默认 progress 0.45）
-    // 允许玩家在最晚这一刻接下一段，此时剑必须已经挥到位，否则换段就是「抡到一半改道」。
-    // 这也是旧 `swingCurve` 的观感（0.42 走满），只是现在由阶段时间表达、不再靠魔数刻度。
-    if (inActive < t.active) return clamp(inActive / Math.max(t.active * 0.7, 1e-4), 0, 1);
-    return 1;                                                 // recovery / settle：保持挥出满
-  }
-
-  function swingCurve(t: number): number {
-    if (t < 0.22) return -1;
-    // v9s.28：挥出从 0.22~0.50 提前到 0.22~0.42。
-    // 原因是 `cancelWindow`（默认 0.45）早于旧的挥出完成点 0.50 —— 玩家连打时
-    // 剑才走到 64% 就被切到下一段，衔接处实测跳 85~117°。提前 8% 之后，
-    // 「最早可取消那一刻」动作已经到位，换段靠 0.08s 的 segBlend 就能平顺过去；
-    // 同时挥出占比从 28% 压到 20%，打击更短促（符合「慢-快-慢」里的快）。
-    if (t < 0.42) return -1 + ((t - 0.22) / 0.2) * 2;
-    if (t < 0.5) return 1;
-    return Math.max(0, 1 - (t - 0.5) / 0.5);
-  }
-
-  /**
    * v9s.22：把 squash & stretch 姿态写进骨骼。
    *
-   * 关键点不是 scale 本身，而是**子关节的 position 必须同步放大** ——
-   * 只缩放 mesh 会让前臂 / 手掌留在原来的位置上，手臂从肘部断开。
-   * 这里统一按 `segLen × along` 重算 joint / hand / footTip 的局部 y，
-   * 于是「骨长变化」在整条链上自洽，武器挂点也跟着手自然前移。
+   * v9s.95 起**只写缩放，不写任何 position**：
+   * 骨长由 `boneU/boneL`（手臂 / 腿）与 `torsoBone[i]`（躯干）的 `scale.y` 表达，
+   * 子关节挂在骨节点下面，会自动被带到 `-segLen × s` 的位置 —— 构造时的 position
+   * 是常量，动画层永不改写。这样「骨长变化」在整条链上天然自洽，武器挂点跟着手走。
+   *
+   * 横向 `girth` 仍然写在 mesh 上（不挂骨节点）：挂骨会沿链累乘，下段变成 girth²。
+   * 于是 mesh 的 `scale.y` 恒为 1 —— 长度全交给父级骨。
    */
-  function applyStretchPose(s: StretchPose): void {
-    for (const arm of [armL, armR]) {
-      arm.upperMesh.scale.set(s.girthArm, s.arm, s.girthArm);
-      arm.upperMesh.position.y = (-arm.segLen / 2) * s.arm;
-      arm.joint.position.y = -arm.segLen * s.arm;
-      arm.lowerMesh.scale.set(s.girthArm, s.arm, s.girthArm);
-      arm.lowerMesh.position.y = (-arm.segLen / 2) * s.arm;
-      arm.hand.position.y = -arm.segLen * s.arm;
-    }
-    for (const leg of [legL, legR]) {
-      leg.upperMesh.scale.set(s.girthLeg, s.leg, s.girthLeg);
-      leg.upperMesh.position.y = (-leg.segLen / 2) * s.leg;
-      leg.joint.position.y = -leg.segLen * s.leg;
-      leg.lowerMesh.scale.set(s.girthLeg, s.leg, s.girthLeg);
-      leg.lowerMesh.position.y = (-leg.segLen / 2) * s.leg;
-      // v9s.66：脚踝（= IK 的 footTip 所在处）跟着骨长走；tip 本身固定挂在踝原点上，
-      // 再动它就会与脚锁打架（实测误差正好等于腿长一半）。
-      leg.ankle.position.y = -leg.segLen * s.leg;
-    }
-    // v9s.33 / v9s.72：躯干是 N 块叠起来的，每块按自己的基准高度缩放，
-    // **关节位置也要跟着一起抬** —— 只缩网格不挪关节，块与块之间会当场裂开。
-    for (let i = 0; i < spineMesh.length; i++) {
-      const m = spineMesh[i];
-      m.scale.set(s.girthTorso, s.torso, s.girthTorso);
-      m.position.y = (spineBoxH[i] / 2) * s.torso;
-      if (i > 0) {
-        const baseY = spinePivotY[i - 1] - (i >= 2 ? spinePivotY[i - 2] : 0);
-        spineJoints[i].position.y = baseY * s.torso;
-      }
-    }
-  }
-
   /**
    * v9s.76：两只脚（含鞋）的世界最低点 y。
    *
    * 折角改的是几何，「脚尖有没有插进地里」只能这样量 —— 截图里黑靴子叠在暗背景上，
    * 1cm 的穿插肉眼分不出。只在调试读数里调用（手感面板 / 验收脚本），不进热路径。
    */
-  function footMinY(): { footMinYL: number; footMinYR: number } {
+  function footMinY(): { footMinYR: number; footMinYL: number } {
     const box = new THREE.Box3();
     const min = (o: THREE.Object3D): number => {
       box.setFromObject(o);
       return Number.isFinite(box.min.y) ? box.min.y : 0;
     };
+    commitPose();   // 调试读数可能在帧中途调，先落到真实节点再量包围盒
     root.updateWorldMatrix(true, true);
-    return { footMinYL: min(legL.ankle), footMinYR: min(legR.ankle) };
+    return { footMinYR: min(legR.ankle), footMinYL: min(legL.ankle) };
   }
+
+  /**
+   * v9s.101：掌心在手骨轴上的偏移（米，正 = 朝肘）。
+   *
+   * 抓握 IK 的输入是「武器握点」，输出是 `hand` 节点原点 —— 这两点不重合：
+   * 方块人的掌块中心在 `hand` 上方 4.5cm，哨兵夹钳的虎口在下方 5.6cm。
+   * 不补这一项，手就是「握在武器旁边」：默认体型掌心压着柄身、指根悬空；
+   * 哨兵则相反，夹钳整个探到柄的另一侧。
+   */
+  const palmOff = ((): number => {
+    const v = style?.handGripOffset;
+    if (Number.isFinite(v)) return Number(v);
+    if (sentinel) return -0.056;
+    // v9s.275：蛙人掌块薄（0.055 高）、指根在掌前方 —— 掌心比人手更贴 hand 原点
+    if (frog) return 0.030;
+    return 0.045;
+  })();
+
+  // v9s.157：`withPalm` / 目标换算 / 解算都搬进 `arm-grip.ts` ——
+  // 它们原来在副握与抓握两处各抄一份，v9s.94 / .95 / .101 三次 bug 都出在这段样板里。
+  /** 探针复用的目标对象（握点滑动一帧要探十几次，别再分配） */
+  const _gripProbe: ArmTarget = { t: { x: 0, y: 0, z: 0 }, dist: 0, aim: 0 };
+  const _probeWorld = new THREE.Vector3();
 
   /**
    * v9s.22：副手握持 —— 左臂两骨 IK 到武器柄上的副握点。
@@ -1461,13 +1984,79 @@ export function createVoxelRig(
    *
    * `root` 需要先刷新世界矩阵（调用方负责），否则读到的是上一帧的柄位置。
    */
-  function applySecondaryGrip(weight: number, dt: number): void {
-    const gripY = mountCfg.twoHandGripY ?? -0.16;
+  /**
+   * IK 之后把骨骼结果**收回语义槽**。
+   *
+   * 4.x 的手臂 IK（副握 / 抓握）在骨骼上做物理修正 —— 与 `rig-ik.ts` 改骨盆同构。
+   * 区别在于骨盆没有语义槽参与后续写入，而手臂每帧都会被 `applyPose()` 覆盖：
+   * 不回写的话，下一次 `commitPose()`（`mark` 每层都调一次）就把 IK 结果抹掉，
+   * 表现是「副手明明算过却握不到柄上」（实测距离 0.49 vs 阈 0.32）。
+   *
+   * 回写只搬四元数、不搬欧拉：语义槽的欧拉缓存标脏后按需分解，
+   * 免得 IK 写进去的是 `rotation.x` 而语义缓存还是旧值。
+   */
+  function pullArmFromBones(limb: Limb): void {
+    const sh = limb === armR ? shR : shL;
+    const el = limb === armR ? elR : elL;
+    sh.q.copy(limb.root.quaternion);
+    sh.eulerValid = false;
+    el.q.copy(limb.joint.quaternion);
+    el.eulerValid = false;
+  }
+
+  /**
+   * 落脚 IK 之后把髋 / 膝收回语义槽 —— 与 `pullArmFromBones` 同一个道理。
+   *
+   * `rig-ik.ts` 在骨骼上写 `hip.rotation.x/y/z` 与 `knee.rotation.x`（两骨解算的
+   * 物理修正，含膝偏转 `kneeYaw`）。腿接了语义通道之后，下一次 `commitPose()` 会用
+   * 语义槽的值把它们盖回去 —— 表现是「落脚 IK 明明算了，脚照旧跟着身体滑」。
+   *
+   * 只搬四元数、不搬欧拉：语义槽的欧拉缓存标脏后按需分解。髋是 `ZYX`，
+   * 这正是「缓存必须跟着 order 重算」的那一格 —— 搬欧拉就等于把 order 丢了。
+   */
+  function pullLegsFromBones(): void {
+    hipRj.q.copy(legR.root.quaternion); hipRj.eulerValid = false;
+    kneeRj.q.copy(legR.joint.quaternion); kneeRj.eulerValid = false;
+    hipLj.q.copy(legL.root.quaternion); hipLj.eulerValid = false;
+    kneeLj.q.copy(legL.joint.quaternion); kneeLj.eulerValid = false;
+    // 记下膝偏转，供下一帧帧首还原（见 `hipResidualY`）。
+    hipYPrev[0] = legR.root.rotation.y;
+    hipYPrev[1] = legL.root.rotation.y;
+  }
+
+  /** 一侧手臂的语义俯仰链（肩 + 肘）。剑身仰角反解用它，不读骨骼分解值。 */
+  function armPitchOf(limb: Limb): number {
+    return jointEuler(limb === armR ? shR : shL, SHOULDER_ORDER).x
+      + jointEuler(limb === armR ? elR : elL, 'XYZ').x;
+  }
+
+  /**
+   * 「现在没在握柄」—— 握持读数归零。两个入口共用：权重本身太小（调用方判定），
+   * 以及被更高优先级的抓握整条让位（表内判定，见 `ArmTargetSpec.replacesLower`）。
+   */
+  function clearGrip(): void {
+    if (handS.lastGrip.active) handS.lastGrip = { ...handS.lastGrip, active: false, grip: 0 };
+  }
+
+  /**
+   * 副手持柄：**算出请求，不自己解**（v0.9.349 起）。
+   *
+   * 以前这个函数直接调 `solveArmReach`，顺序就是「谁是调用行」。现在它只回一条
+   * `ArmTargetSpec`，由 `3.x` 段末尾把两套（握持 / 抓握）合成一张表按 `priority` 解 ——
+   * 目标怎么来（握点滑动、虚握权重）留在这里，那是语义；几何与顺序不在这里。
+   */
+  function secondaryGripSpec(weight: number, dt: number, gripY: number): ArmTargetSpec | null {
+    // v9s.86：权重归零时**整层不动**。旧版只在 gripPhase 为真时才调用，所以没暴露；
+    // 现在待机也要调，而走路 / 收招时权重会落到 0 —— 若继续往下走，`stretch` 那几行
+    // 会无条件写骨长与 scale，等于把「松手」变成「手臂被拉长又缩回」。
+    if (weight <= 1e-3) {
+      clearGrip();
+      return null;
+    }
     const maxStretch = Math.max(1, mountCfg.twoHandMaxStretch ?? 1.25);
     const maxReach = armLen * maxStretch * 0.99;
-    const sx = armL.root.position.x;
-    const sy = armL.root.position.y;
-    const sz = armL.root.position.z;
+    // v0.9.349：这里原本有三行「按世界位置反算肩点」(`shoulderLocal`)，算完从未被读过 ——
+    // v9s.157 把目标换算整体搬进 `armTargetOf`（那边自己做 clav 空间减法）之后它就死了。
 
     /**
      * 「握点滑动」：副握点在柄上是可滑动的。
@@ -1480,53 +2069,44 @@ export function createVoxelRig(
     /**
      * 取柄上 gy 处的点，换算成「相对左肩」的向量与距离（局部空间）。
      *
-     * v9s.28：shoulder 改成 YXZ 后，`armL.root.rotation.y` 是**最后**应用的水平摆，
+     * v9s.28：shoulder 改成 YXZ 后，`armR.root.rotation.y` 是**最后**应用的水平摆，
      * 而 solveTwoBoneIK 只解 pitch / roll、并假设方位角从「正前方」起算。目标向量
      * 必须先绕 Y 逆旋转 −yaw 转到「未摆臂」的坐标系里，解出的角度再经 yaw 转回去，
      * 手才真的落在柄上。yaw = 0 时逆旋转是恒等变换，旧数据零影响。
      */
-    const yawComp = armL.root.rotation.y;
-    const cy = Math.cos(yawComp);
-    const sy2 = Math.sin(yawComp);
-    const probeAt = (gy: number): { t: { x: number; y: number; z: number }; dist: number } => {
-      const world = mountR.localToWorld(new THREE.Vector3(0, gy, 0));
-      // v9s.33：肩挂在 chest 下（脊柱分段）时，目标向量必须换算到 chest 局部空间；
-      // 用 upper 会把胸段的额外旋转算错，导致副手离柄 0.39m。
-      const local = (spineOn ? chest : upper).worldToLocal(world);
-      const dx = local.x - sx;
-      const dy = local.y - sy;
-      const dz = local.z - sz;
-      // 绕 Y 转 −yaw：(x, z) → (x·cos − z·sin, x·sin + z·cos)
-      const t = { x: dx * cy - dz * sy2, y: dy, z: dx * sy2 + dz * cy };
-      return { t, dist: Math.hypot(t.x, t.y, t.z) };
-    };
+    // 读**语义值**：手臂已接语义通道，骨骼上的 `rotation.y` 是四元数分解出来的
+    // （多解：YXZ 在 y≈0 时 x/z 有两组等价分量）。yaw 用错会让 IK 的目标点
+    // 少转一个角度，手就落在柄外 —— 实测掌心偏移用例直接红。
+    const yawComp = jointEuler(shR, SHOULDER_ORDER).y;
+    const probeAt = (gy: number): ArmTarget =>
+      armTargetOf(armR, mountL.localToWorld(_probeWorld.set(0, gy, 0)), palmOff, yawComp, _gripProbe);
 
     // 1) 求「需要滑到哪」：从默认副握点沿柄往主手方向滑，直到可达。
     //    v9s.24：每步乘 0.78（旧版 0.45）—— 旧版一次就跳掉 55% 的柄长，握点会在两帧
     //    之间从刀镡直接跳到柄尾，肉眼可见「左手瞬移」。
     let gy = gripY;
     let probe = probeAt(gy);
-    if (!Number.isFinite(probe.dist) || probe.dist <= EPS) return;
-    for (let k = 0; k < 18 && probe.dist > maxReach; k++) {
+    if (!Number.isFinite(probe.dist) || probe.dist <= EPS) return null;
+    for (let k = 0; k < 18 && probe.aim > maxReach; k++) {
       gy *= 0.78;
       probe = probeAt(gy);
-      if (!Number.isFinite(probe.dist) || probe.dist <= EPS) return;
+      if (!Number.isFinite(probe.dist) || probe.dist <= EPS) return null;
     }
 
     // 2) 握点是实体：沿柄滑动有惯性，不能一帧从柄尾瞬移到护手。
     //    平滑之后若仍明显够不到（说明目标本身在移动，追不上），直接跟到位 ——
     //    否则手会永远悬在半路，那比瞬移更难看。
-    if (!Number.isFinite(gripSlide)) gripSlide = gy;
+    if (!Number.isFinite(handS.gripSlide)) handS.gripSlide = gy;
     const slideRate = Math.max(0, mountCfg.twoHandSlideRate ?? 9);
-    gripSlide += (gy - gripSlide) * (1 - Math.exp(-slideRate * dt));
+    handS.gripSlide += (gy - handS.gripSlide) * (1 - Math.exp(-slideRate * dt));
     // 不做「追不上就直接跳到位」的兜底：平滑值滞后于目标时，手确实会短暂够不到，
     // 但那正是「虚握」—— solveTwoBoneIK 会把手臂解成伸直指向柄，手停在臂展末端。
     // 兜底反而会在手臂到达最高点的那一帧把握点从柄中段瞬移到柄顶，比虚握难看得多。
-    const resolved = probeAt(gripSlide);
-    const t = resolved.t;
+    const resolved = probeAt(handS.gripSlide);
     const dist = resolved.dist;
+    // v9s.101：虚握判定按「握点到肩」算（`dist`），拉伸按「掌心到握点」算（`aim`，在解算里）——
+    // 掌心偏移是手掌自己的长度，不该算进「够不够得到」。
     const reach = dist / Math.max(EPS, armLen);
-    const stretch = clamp(reach, 1, maxStretch);
     /**
      * v9s.24：握持权重随臂展比衰减 —— 「够不到就虚握」。
      *
@@ -1541,45 +2121,94 @@ export function createVoxelRig(
     const minGrip = clamp(mountCfg.twoHandMinGrip ?? 1, 0, 1);
     const soft = clamp((reach - gripStart) / (gripEnd - gripStart), 0, 1);
     const gripW = 1 - soft * soft * (3 - 2 * soft) * (1 - minGrip);
-    const seg = (armLen / 2) * stretch;
-    // 肘向前折（bend = -1）：与手臂沿 -Y 伸出的骨架约定一致。
-    const sol = solveTwoBoneIK(t, seg, seg, -1);
-    const angles = blendIKAngles(
-      {
-        rootPitch: armL.root.rotation.x,
-        rootRoll: armL.root.rotation.z,
-        jointPitch: armL.joint.rotation.x,
+    // v9s.157：解算（四元数 / 肘留弯 / 骨长拉伸）与抓握 IK 共用 `arm-grip.ts`。
+    // v0.9.349：解算本身挪到表里（`solveArmTargets`），这里只交目标与权重。
+    return {
+      limb: armR,
+      priority: ARM_PRIO.grip,
+      weight: weight * gripW,
+      target: resolved,
+      armLen,
+      maxStretch,
+      alwaysStretch: true,
+      yaw: yawComp,
+      after: () => {
+        pullArmFromBones(armR);
+        handS.lastGrip = {
+          active: true, dist, gy: handS.gripSlide,
+          pitch: jointEuler(shR, SHOULDER_ORDER).x,
+          // 肘只有 x 一个自由度，从四元数反算（`rotation.x` 是分解值，且这里是 IK 之后的读数，
+          // 语义槽还没跟上 IK 的修正）。纯 X 旋转下 `2·atan2(qx, qw)` 与 `rotation.x` 相等。
+          joint: 2 * Math.atan2(armR.joint.quaternion.x, armR.joint.quaternion.w),
+          grip: gripW,
+        };
       },
-      sol,
-      clamp(weight * gripW, 0, 1),
-      // v9s.23：旧版给 0.55 rad 的「单次修正上限」，本意是防止 IK 突然把手臂拽走；
-      // 但举剑过顶（段 3 起手）时左臂初值在头顶、目标在柄下段，差角远超 31°，
-      // 被截断后手就停在离柄轴 0.49m 的空中 —— 实测「举顶时副手没握住」。
-      // IK 目标本身是连续的（柄随右手平滑移动），不需要这层限幅，改成不截断。
-      Math.PI,
-    );
-    armL.root.rotation.x = angles.rootPitch;
-    armL.root.rotation.z = angles.rootRoll;
-    // 留一点肘弯：IK 在可达范围内会把手肘解到「完全伸直」（jointPitch ≈ 0），
-    // 视觉上像把胳膊锁死；夹到 -0.06 rad（约 3.4°）读起来仍是「握住」。
-    armL.joint.rotation.x = Math.min(angles.jointPitch, -0.06);
-    // 骨长按 IK 需要拉伸；覆盖 stretch 层对本臂的写入（本臂此刻由 IK 独占）
-    const g = 1 / Math.sqrt(stretch);
-    armL.upperMesh.scale.set(g, stretch, g);
-    armL.upperMesh.position.y = (-seg) / 2;
-    armL.joint.position.y = -seg;
-    armL.lowerMesh.scale.set(g, stretch, g);
-    armL.lowerMesh.position.y = (-seg) / 2;
-    armL.hand.position.y = -seg;
-    lastGrip = {
-      active: true, dist, gy: gripSlide, pitch: angles.rootPitch, joint: armL.joint.rotation.x, grip: gripW,
+      // 抓握满权重时整条让位：手已经从柄上滑到武器上，读数不该还写着「握着」。
+      onYield: clearGrip,
     };
   }
 
   /**
-   * v9s.24 · 腕部滞后：把「武器相对手」的自由度解出来，写在 hand 与 mount 之间的
-   * wrist 节点上。这一层是「武器像焊在手上」的直接解药 —— 之前武器只有 mountPitch
-   * 一个角度、且是整段线性插值，手臂怎么动剑就怎么动，没有惯性可言。
+   * 抓握复用的目标对象 —— **一帧两侧手各一个**。
+   *
+   * v0.9.349：以前是一个 `_grabTarget` 两侧共用。那时解算是「算完立刻解」，
+   * 复用安全；现在目标先算、表里后解，共用一个对象会让右手把左手的目标覆盖掉。
+   */
+  const _grabTargetL: ArmTarget = { t: { x: 0, y: 0, z: 0 }, dist: 0, aim: 0 };
+  const _grabTargetR: ArmTarget = { t: { x: 0, y: 0, z: 0 }, dist: 0, aim: 0 };
+
+  /**
+   * v9s.94：拔刀 / 收刀时「手去抓」—— 目标是一侧手臂去够武器的当前握点。
+   *
+   * 和 `secondaryGripSpec` 的差别只有三点，其余（目标换算 / yaw 逆旋转 / 骨长拉伸 /
+   * 权重混合）走的是同一套 —— v9s.157 起那份共用实现就在 `arm-grip.ts`，
+   * 不再两处各抄一遍：
+   *  1. 目标不是「柄上的副握点」，而是**武器原点**（= 手握的位置），左右手通用；
+   *  2. 没有握点滑动：抓握只有「够到 / 没够到」，滑到柄中段反而像在摸；
+   *  3. 目标是世界坐标随武器一起走（`applySheath` 每帧写），所以中段是「手带着武器」，
+   *     不是「武器追着手」—— 后者读起来像被磁铁吸过去。
+   *
+   * v0.9.349：与副握一样，只算目标、不解算。优先级高于握持，所以表里后解 ——
+   * 后解就是覆盖，这正是「抓刀时左手从握柄滑到武器上」的机制。
+   *
+   * v0.9.351：`replacesLower` 把「抓握占多少、握持退多少」交给表 —— 这里只说
+   * 「我是替代性的」。以前是调用方算 `1 − grabW` 再乘进握持权重，于是握持那一段
+   * 必须知道抓握的存在与它当前的权重。
+   */
+  function drawGrabSpec(limb: Limb, targetWorld: THREE.Vector3, weight: number): ArmTargetSpec | null {
+    if (weight <= 1e-3) return null;
+    const maxStretch = Math.max(1, sheathCfg?.grabMaxStretch ?? 1.18);
+    limb.clav.updateWorldMatrix(true, false);
+    // 与 `secondaryGripSpec` 同一个理由：读语义 yaw，不读分解值。
+    const yaw = jointEuler(limb === armR ? shR : shL, SHOULDER_ORDER).y;
+    const aimed = armTargetOf(limb, targetWorld, palmOff, yaw, limb === armR ? _grabTargetR : _grabTargetL);
+    // v9s.157：目标换算走 clav 空间（与副握同一处实现，见 `arm-grip.ts`）。
+    // 旧版这里换到 chest 空间做减法，等于无视锁骨自己的抬升 / 前送 —— 副手那边
+    // 已经因此偏了 4.8cm 并被修掉，抓握是同一个坐标系的同一个错。
+    return {
+      limb,
+      priority: ARM_PRIO.grab,
+      weight,
+      replacesLower: true,
+      target: aimed,
+      armLen,
+      maxStretch,
+      alwaysStretch: false,
+      yaw,
+      after: () => pullArmFromBones(limb),
+    };
+  }
+
+  /**
+   * v9s.24 · 腕部滞后：把「武器相对手」的自由度解出来，写进 `handL` 语义槽
+   * （v0.9.280 之前写的是 `wrist` 骨骼节点，见下）。这一层是「武器像焊在手上」的
+   * 直接解药 —— 之前武器只有 mountPitch 一个角度、且是整段线性插值，
+   * 手臂怎么动剑就怎么动，没有惯性可言。
+   *
+   * 为什么现在走语义槽：腕角是**手臂链的末端自由度**，与肩 / 肘同一类东西
+   * （「手摆到哪」），不是「武器挂点偏移」。挂在 `wrist` 骨骼上时，任何要读
+   * 「手朝哪」的下游（将来的手掌 IK、武器槽位、probe）都得知道骨骼里多一层，
+   * 而语义层看不见它。并进 `handL.q` 之后，整条手臂在 `AnimPose` 里是自洽的。
    *
    * 两个输入都来自本帧已经写好的姿态，只做差分，不引入新的时间源：
    *  - 手臂俯仰角速度 → 绕 X 的滞后（挥出时剑落后，收势时甩回来）
@@ -1587,42 +2216,72 @@ export function createVoxelRig(
    *
    * 符号说明：手臂 rotation.x 增大 = 向下 / 向前挥，此时剑受惯性留在后面，
    * 所以腕角取**负**。躯干向右拧（upper.rotation.y 增大）时剑甩向左侧，取正。
+   *
+   * `speedRatio` 由调用方给（`frame.lower.speedRatio`，`1.3 hip-yaw` 段算的
+   * `speed / moveSpeed`）。v0.9.348 之前它存在 `handS.wristSpeedRatio` 里、由
+   * `1.0 lower` 顺手写进去 —— 那是下盘层在写手部状态（`patch-audit` C1）。
+   * 现在两个层都只说自己的数，跨层的那个值跟着 `FrameBoard` 走。
    */
-  function applyWrist(dt: number, seg: number): void {
+  function applyWrist(dt: number, seg: number, speedRatio: number): void {
+    /**
+     * 落「本帧的腕角」到语义槽。四处调用点共用：分支里不写这一笔，`handL` 会在
+     * 帧首复位后停在 identity —— 表现是「换段那一帧手腕突然回正、下一帧又甩回去」。
+     *
+     * 用 `setJoint`（欧拉覆盖，XYZ）而不是四元数相乘：旧写法是
+     * `wrist.rotation.set(pitch, 0, twist)`，默认 order 就是 XYZ，
+     * 这一行与它逐位等价 —— 搬迁不许顺手换算法。
+     *
+     * v0.9.394：`spin`（绕前臂长轴 = 局部 Y）补上第 3 轴。它恒为 0 时这行仍与
+     * 旧版逐位相同 —— 本版只开通道，不给它写驱动，所以 golden 一帧不动。
+     *
+     * `spin` 用**右乘** `Ry`（绕自身局部轴）而不是塞进欧拉 y 分量：XYZ 序的 y 在
+     * `pitch` / `twist` 非零时绕的是「父空间 Y 经 Rx 之后」的轴，实测长轴会被带走
+     * 0.7°（复合姿态下更多）。右乘 identity 在 `spin = 0` 时是严格恒等。
+     */
+    const putWrist = (pitch: number, spin: number, twist: number): void => {
+      setJoint(hL, pitch, 0, twist);
+      if (spin !== 0) {
+        hL.q.multiply(_sqSpin.setFromAxisAngle(_svLocalY, spin));
+        // q 被直接改写 → 欧拉缓存必须标脏，否则下次 `jointEuler(hL)` 读到的是旧值
+        invalidateEuler(hL);
+      }
+    };
     if (!wristView.enabled) {
-      wristPitch = 0;
-      wristTwist = 0;
-      armR.wrist.rotation.set(0, 0, 0);
-      prevArmPitch = armR.root.rotation.x;
-      prevTorsoYaw = torsoYaw();
+      handS.wristPitch = 0;
+      handS.wristSpin = 0;
+      handS.wristTwist = 0;
+      putWrist(0, 0, 0);
+      handS.prevArmPitch = jointEuler(shL, SHOULDER_ORDER).x;
+      handS.prevTorsoYaw = torsoYaw();
       return;
     }
-    const pitch = armR.root.rotation.x;
+    // 语义值：与 `applyWrist` 的用途一致（量「本帧姿态摆到哪」，不是量骨骼缓存）
+    const pitch = jointEuler(shL, SHOULDER_ORDER).x;
     const yaw = torsoYaw();
     /**
      * 换段那一帧必须重新对齐基准：`attackProgress` 从 1 跳回 0，手臂角度是**瞬变**的，
      * 拿它差分会得到几十 rad/s 的假角速度，腕部会「啪」地甩一下（实测单帧 10°）。
      * 那不是挥击，是换姿势 —— 直接丢掉这一帧的差分，腕角保持不变。
      */
-    if (seg !== prevSeg) {
-      prevSeg = seg;
-      prevArmPitch = pitch;
-      prevTorsoYaw = yaw;
-      armR.wrist.rotation.set(wristPitch, 0, wristTwist);
+    if (seg !== handS.prevSeg) {
+      handS.prevSeg = seg;
+      handS.prevArmPitch = pitch;
+      handS.prevTorsoYaw = yaw;
+      putWrist(handS.wristPitch, handS.wristSpin, handS.wristTwist);
       return;
     }
     // 首帧 / 暂停（dt=0）只做基准对齐：没有时间差就没有角速度，
     // 强行除会得到 Infinity 并把手腕拧成 NaN。
-    if (!Number.isFinite(prevArmPitch) || dt <= 1e-5) {
-      prevArmPitch = pitch;
-      prevTorsoYaw = yaw;
-      armR.wrist.rotation.set(wristPitch, 0, wristTwist);
+    if (!Number.isFinite(handS.prevArmPitch) || dt <= 1e-5) {
+      handS.prevArmPitch = pitch;
+      handS.prevTorsoYaw = yaw;
+      putWrist(handS.wristPitch, handS.wristSpin, handS.wristTwist);
       return;
     }
-    const pitchVel = (pitch - prevArmPitch) / dt;
-    const yawVel = wrapAngle(yaw - prevTorsoYaw) / dt;
-    prevArmPitch = pitch;
-    prevTorsoYaw = yaw;
+    const pitchVel = (pitch - handS.prevArmPitch) / dt;
+    const yawVel = wrapAngle(yaw - handS.prevTorsoYaw) / dt;
+    handS.prevArmPitch = pitch;
+    handS.prevTorsoYaw = yaw;
 
     const limA = Math.max(0, wristView.maxAngle);
     const limT = Math.max(0, wristView.maxTwist);
@@ -1635,33 +2294,31 @@ export function createVoxelRig(
      *
      * 留 0.15 的底：跑步时剑仍有一点跟随感，不至于完全刚性地钉在手上。
      */
-    const gate = 0.15 + 0.85 * clamp(attackBlend, 0, 1);
+    const gate = 0.15 + 0.85 * clamp(combatS.attackBlend, 0, 1);
     // v9s.24：跑动拖拽不参与 gate —— 它专治「非攻击时剑焊死」：拿重物跑，剑会自然落后。
-    const spd = clamp(wristSpeedRatio, 0, 1.4);
+    const spd = clamp(speedRatio, 0, 1.4);
     const dragRun = -spd * Math.max(0, wristView.runDrag);
     const wantPitch = clamp(-pitchVel * wristView.lag * gate + dragRun, -limA, limA);
     const wantTwist = clamp(yawVel * wristView.twistLag * gate, -limT, limT);
     const k = 1 - Math.exp(-Math.max(0, wristView.rate) * dt);
-    wristPitch += (wantPitch - wristPitch) * k;
-    wristTwist += (wantTwist - wristTwist) * k;
-    armR.wrist.rotation.set(wristPitch, 0, wristTwist);
+    handS.wristPitch += (wantPitch - handS.wristPitch) * k;
+    handS.wristTwist += (wantTwist - handS.wristTwist) * k;
+    putWrist(handS.wristPitch, handS.wristSpin, handS.wristTwist);
   }
 
-  /** 主手默认挂点俯仰（与 applyMountPose 的 rp 保持一致）。 */
-  function mountBasePitch(w: WeaponId): number {    const d = Math.PI / 180;
-    if (w === 'greatsword') return mountCfg.greatswordPitchDeg * d;
-    if (w === 'staff') return mountCfg.staffPitchDeg * d;
-    if (w === 'bow') return mountCfg.bowPitchDeg * d;
-    return mountCfg.swordPitchDeg * d;
+  /**
+   * 主手 / 副手挂点俯仰（剑身反解的基准），与 `applyMountPose` **同一个来源**。
+   *
+   * v0.9.325：这两个函数以前是 `applyMountPose` 的复制品，靠注释保证一致 ——
+   * 而实测已经不一致（弓的主手挂点 0°、这里返回 6°）。现在都读 `mountProfile`，
+   * 不一致就没法发生了。
+   */
+  function mountBasePitch(w: WeaponId): number {
+    return mountProfile(w).mainPitchDeg * (Math.PI / 180);
   }
 
-  /** 副手默认挂点俯仰（与 applyMountPose 的 lp 保持一致）：盾是 8°，双剑 68°，大剑 58°。 */
   function mountOffBasePitch(w: WeaponId): number {
-    const d = Math.PI / 180;
-    if (w === 'sword-shield') return mountCfg.shieldPitchDeg * d;
-    if (w === 'greatsword') return mountCfg.greatswordPitchDeg * d;
-    if (w === 'bow') return mountCfg.bowPitchDeg * d;
-    return mountCfg.swordPitchDeg * d;
+    return mountProfile(w).offPitchDeg * (Math.PI / 180);
   }
 
   /**
@@ -1673,11 +2330,7 @@ export function createVoxelRig(
    * 与数据里的 `bladeYaw`（随动作变化的部分）相加。
    */
   function mountCant(w: WeaponId): number {
-    const d = Math.PI / 180;
-    if (w === 'sword-shield') return (mountCfg.swordCantDeg ?? 0) * d;
-    if (w === 'dual-swords') return (mountCfg.swordCantDeg ?? 0) * d;
-    if (w === 'greatsword') return (mountCfg.greatswordCantDeg ?? 0) * d;
-    return 0;
+    return mountProfile(w).cantDeg * (Math.PI / 180);
   }
 
   /**
@@ -1698,20 +2351,23 @@ export function createVoxelRig(
    * 躯干俯仰用 2.1 记下的快照（姿态层刚写完、惯性 / 受击还没叠），
    * 这样受击后仰、跑动前倾仍然会让剑自然跟着身体走。
    */
-  function applyBladeTarget(combat: CombatState, torsoPitch: number): void {
+  function applyBladeTarget(combat: CombatState, torsoPitch: number, dt: number): void {
     const w = combat.weapon;
-    if (w === 'staff' || w === 'bow') return;
-    const leadR = swingLead === 'R';
-    const arm = leadR ? armR : armL;
-    const mount = leadR ? mountR : mountL;
-    const offArm = leadR ? armL : armR;
-    const offMount = leadR ? mountL : mountR;
-    const drag = w === 'greatsword' && leadR ? dragAngle : 0;
-    // 默认外张（与 applyMountPose 的 rotation.z 同号：右手 −、左手 +）
-    const yawDeg = w === 'greatsword' ? mountCfg.greatswordYawDeg : mountCfg.swordYawDeg;
+    if (bladeWeaponSet && !bladeWeaponSet.has(w)) {   // v9s.169：由配置声明有没有刃
+      tipLagS.valid = false;
+      smear.reset();
+      return;
+    }
+    const leadR = swingS.swingLead === 'R';
+    const arm = leadR ? armL : armR;
+    const mount = leadR ? mountL : mountR;
+    const offArm = leadR ? armR : armL;
+    const offMount = leadR ? mountR : mountL;
+    // 默认外张（右手 −、左手 +）。v0.9.325：从挂点档案读，不再认武器 id。
+    const yawDeg = mountProfile(w).yawDeg;
     const dDeg = Math.PI / 180;
-    const baseYawR = -yawDeg * dDeg;
-    const baseYawL = yawDeg * dDeg;
+    const baseYawL = -yawDeg * dDeg;
+    const baseYawR = yawDeg * dDeg;
 
     // 外张角度的上限：XYZ 序下 rz 先把长轴从 Y 轴偏出去，仰角变成
     // `asin(cos(z)·cos(θ))` —— 上限只有 90° − |z|。大剑举顶要 92.8°，带 16° 外张
@@ -1728,43 +2384,137 @@ export function createVoxelRig(
     // 收招时权重已经掉到 0.05，剑还停在剪辑末帧的仰角上，等 w 归零那一帧一步跳回
     // 待机基准 —— 实测剑盾单帧剑身跳 62°、整体带转 20°。这是「结束 Pose 接不上待机」
     // 的最后一处，也是唯一不在姿态交叉淡出覆盖范围内的一处。
-    const wBlend = clamp(combatPoseW, 0, 1);
+    // v9s.129：派生招剪辑也写 `swingBladePitch*`，但它不走 combatPoseW
+    //（派生招保持 combat.phase = idle）。取两者最大值，保证「手臂在挥、剑也跟着走」。
+    const wBlend = clamp(Math.max(combatS.combatPoseW, linkS.linkBladeW), 0, 1);
 
     // ---- 主手 ----
     // v9s.32：非攻击帧叠加该武器的持械仰角（例如大剑待机时剑尖压得更低），
     // 攻击帧仍以挥击剪辑的 bladePitch 为准，偏移自然让位。
-    const baseE = mountBasePitch(w) + stancePitch + drag;
-    const e = swingBladePitch === null
+    const baseE = mountBasePitch(w) + weaponS.stancePitch             // v9s.89：拖地角已删（恒 0），见 patch-audit C5
+
+    const e = swingS.swingBladePitch === null
       ? baseE
-      : baseE + (swingBladePitch + drag - baseE) * wBlend;
+      : baseE + (swingS.swingBladePitch - baseE) * wBlend;
     // 刻意**不**把腕角算进补偿链：腕滞后是「剑比手慢半拍」的那一层，
     // 抵消掉它就等于把 v9s24 的白做了（实测剑尖相对手只差 1cm）。这里只抵消
     // 躯干 + 肩 + 肘，让剑停在目标仰角附近，再叠加腕部的甩动。
-    const chain = torsoPitch + arm.root.rotation.x + arm.joint.rotation.x;
-    mount.rotation.set(Math.PI / 2 - e - chain, 0, zClamp(leadR ? baseYawR : baseYawL, e));
+    // 读**语义**：骨骼的 `rotation.x` 是从四元数分解出来的（YXZ 多解），
+    // 在「举顶 + 外张」这种复合姿态下会给出另一组等价欧拉 → 补偿链少算 12°（实测）。
+    //
+    // v0.9.397：两种口径并存（`bladeSolveDbg.mode`），先量后切。
+    //  - `euler`：躯干 total.x + 肩 x + 肘 x —— **分量和**，只在纯俯仰时是几何角；
+    //  - `quad` ：腕的**世界俯仰**（`wrist.matrixWorld` 的 YXZ 分解 x）—— 几何角，
+    //             不依赖躯干怎么表达，链条中间夹多少扭转都闭合。
+    // 后者正是「躯干不必换参数化，只要下游别消费它的欧拉分量」的落点。
+    const chainOld = torsoPitch + armPitchOf(arm);
+    arm.wrist.updateWorldMatrix(true, false);
+    _sqWrist.setFromRotationMatrix(arm.wrist.matrixWorld);
+    const chainNew = _seWrist.setFromQuaternion(_sqWrist, 'YXZ').x;
+    const chain = bladeSolveDbg.mode === 'quad' ? chainNew : chainOld;
+    bladeSolveDbg.e = e;
+    bladeSolveDbg.chainOld = chainOld;
+    bladeSolveDbg.chainNew = chainNew;
+    // v9s.86：待机剑身水平偏转（绕竖直轴）。挥击剪辑没有这一档，攻击期间按
+    // `combatPoseW` 线性让位回 0 —— 与仰角 `stancePitch` 被 `swingBladePitch` 顶掉同理。
+    const sway = weaponS.stanceYaw * (1 - wBlend);
+    mount.rotation.set(Math.PI / 2 - e - chain, sway, zClamp(leadR ? baseYawL : baseYawR, e));
+    linkS.bladeDbg = { wBlend, e, chain, mountX: mount.rotation.x };
 
     // ---- 副手（v9s.26）----
     // 每帧都写：镜头没给 bladePitchOff 时写回默认挂点，收招后不会残留上一击的翻腕。
     // 反解基准按武器几何区分：剑是「长轴 +Y」→ 基准 π/2（0 = 剑水平）；
     // 盾是「法线 +Z」的平板 → 基准 = 默认挂点角（0 = 盾面正对前方），
     // 于是盾猛顶时数据只要写 0，盾面就始终保持朝前，不管左臂前顶到哪个角度。
-    const eoRaw = swingBladePitchOff;
-    const eoBase = mountOffBasePitch(w) + (w === 'sword-shield' ? 0 : stancePitchOff);
+    const eoRaw = swingS.swingBladePitchOff;
+    /** v9s.169：副手是不是平板盾 —— 由配置的 `shieldWeapons` 声明，不再写死武器 id。 */
+    const isShield = shieldWeaponSet.has(w);
+    const eoBase = mountOffBasePitch(w) + (isShield ? 0 : weaponS.stancePitchOff);
     const eo = eoRaw === null ? null : eoBase + (eoRaw - eoBase) * wBlend;
-    const offChain = torsoPitch + offArm.root.rotation.x + offArm.joint.rotation.x;
-    if (w === 'sword-shield') {
-      // 盾没有「世界仰角」语义：没数据时就让盾跟着小臂走（不补偿手臂链），
-      // 有数据时反解成「盾面朝前」。两条路径的输出端做混合，w=0 与旧行为逐字节相同。
+    const offChain = torsoPitch + armPitchOf(offArm);
+    if (isShield) {
+      // v9s.131：盾面反解改成**目标姿态**，而不是单轴减法。
+      //
+      // 旧版把 `shieldPitchDeg`（挂点默认角 70°，本意是「跟着小臂时的相对角」）
+      // 当成了「盾面世界角」的基准，于是总俯仰恒等于 70°：攻击时左臂前伸，
+      // 盾面实测仰角 −68°（几乎朝地）、yaw 还随手臂外展漂 10~46°，
+      // 读起来像拿盾面拍地，而不是盾面朝敌。
+      //
+      // 现在的目标：法线 = 躯干水平前方、盾板上轴 = 世界上，再按数据叠一点俯仰。
+      // 与「跟小臂」的旧姿态按 `wBlend` 做四元数插值 —— w=0 时逐字节等于旧行为。
       const outBase = mountOffBasePitch(w);
-      offMount.rotation.x = eoRaw === null
-        ? outBase
-        : outBase - (eoRaw + offChain) * wBlend;
+      // v9s.169：两个新自由度（缺省 0 → 目标姿态与 v9s.131 完全一致）
+      const follow = clamp(swingS.swingShieldFollow * wBlend, 0, 1);
+      const needsSolve = eoRaw !== null || follow > 0.001;
+      if (!needsSolve || wBlend <= 0.001) {
+        offMount.rotation.x = outBase;   // 端点 A：没有数据接管 → 跟着小臂
+      } else {
+        _sqFollow.setFromEuler(_seTmp.set(outBase, 0, 0));   // 端点 A：跟着小臂
+        // 端点 B：盾面朝目标方向。wrist 挂在 upper 之下，取世界四元数前先沿父链
+        // 更新一次 —— 祖先姿态本帧刚写完，不会读到上一帧。
+        offArm.wrist.updateWorldMatrix(true, false);
+        _sqWrist.setFromRotationMatrix(offArm.wrist.matrixWorld);
+        _sqUpper.setFromRotationMatrix(upper.matrixWorld);
+        _svFwd.set(0, 0, 1).applyQuaternion(_sqUpper);
+        // v9s.169：基准前向按 follow 混到「持盾小臂指向」（wrist 局部 −Y → 世界）。
+        // 命名对齐见 shield-target.ts：这里的 armR / offArm 是局部 −X 一侧，
+        // 角色面朝 +Z 时它是**角色右手（持盾手）**，不是解剖学左手。
+        // 解算走纯函数 `solveShieldFwd`（follow=0 时就是「躯干前向压平」的旧行为），
+        // 退化时先退回旧行为，再不行就放弃反解 —— 绝不把 NaN 写进挂点。
+        if (follow > 0.001) _svArm.set(0, -1, 0).applyQuaternion(_sqWrist).normalize();
+        const fwd = solveShieldFwd(_svFwd, follow > 0.001 ? _svArm : null, follow)
+          ?? solveShieldFwd(_svFwd, null, 0);
+        if (!fwd) {
+          offMount.rotation.x = outBase;   // 躯干完全俯平 / 倒立：退回旧行为，不硬算
+        } else {
+          _svFwd.set(fwd.x, fwd.y, fwd.z);
+          _svSide.copy(_svUp).cross(_svFwd).normalize();   // 右手系 x = y × z
+          _smBasis.makeBasis(_svSide, _svUp, _svFwd);
+          _sqTarget.setFromRotationMatrix(_smBasis);
+          // v9s.150：盾面水平侧旋 —— 反解把盾面默认锁在「躯干前方」，
+          // 剪辑里的 armYaw / armRYaw / bodyYaw 全被抵消，只靠盾心位移走弧的话
+          // 玩家看到的是「朝前不变的平板在横移」。给目标姿态单独叠一个绕世界 Y
+          // 的偏航，盾面才会跟着转（默认 0 = 旧行为）。
+          //
+          // v9s.176 符号与语义（别再照旧注释写数据，方向反过三轮）：
+          // 绕世界 **+Y 正转**把 +Z（前方）推向 **+X**；角色面朝 +Z 时 +X 是
+          // 角色**左**手侧（持剑手），−X 是角色**右**手侧（持盾手）。所以
+          //   shieldSweep **正 → yaw 正 → 左前方**（用户叫它「先左旋」）
+          //   shieldSweep **负 → yaw 负 → 右前方**（用户要的「右臂右旋」）
+          // 代码里直接把通道当角度用（无负号），上面的语义是实测结论：
+          // −0.8→yaw −49°、+0.8→yaw +42°（follow 归零的真 rig 读数）。
+          // 旧注释写过「+ = 转向角色右侧」，是反的 —— 照它写数据必然得到镜像，
+          // v9s.150 的「撕拉」和 v9s.175 的「先左旋」都栽在这里。
+          // 用户锚点：旧版 +40° 被叫「先左旋」、−14° 被叫「往右前」，与上面一致。
+          const shieldSweep = swingS.swingShieldSweep * wBlend;
+          if (shieldSweep !== 0) {
+            _sqSweep.setFromAxisAngle(_svUp, shieldSweep);
+            _sqTarget.premultiply(_sqSweep);
+          }
+          if (eoRaw !== null && eoRaw !== 0) {
+            // 数据里的 bladePitchOff：正 = 盾面上仰（0 = 正对前方）
+            _sqTilt.setFromAxisAngle(_svSide, -eoRaw);
+            _sqTarget.premultiply(_sqTilt);
+          }
+          // v9s.169：盾板滚转 —— 绕自身法线（局部 +Z）。盾板上轴此前被钉死成
+          // 「世界上」，所以永远竖直；这条通道让盾能侧倾挡斜上劈、或下压拍地。
+          const shieldRoll = swingS.swingShieldRoll * wBlend;
+          if (shieldRoll !== 0) {
+            _sqRoll.setFromAxisAngle(_svZ, shieldRoll);
+            _sqTarget.multiply(_sqRoll);
+          }
+          _sqWrist.invert();
+          _sqTarget.premultiply(_sqWrist);              // 世界 → 挂点局部
+          offMount.quaternion.slerpQuaternions(_sqFollow, _sqTarget, wBlend);
+        }
+      }
     } else {
       offMount.rotation.set(
         Math.PI / 2 - (eo ?? 0) - offChain, 0,
-        zClamp(leadR ? baseYawL : baseYawR, eo ?? 0),
+        zClamp(leadR ? baseYawR : baseYawL, eo ?? 0),
       );
     }
+    linkS.offBladeDbg = { mountX: offMount.rotation.x, chain: offChain, wBlend };
 
     // ---- v9s.29：刃身外撇 + 刃面滚转 ----
     // 两个量都写在 grip（挂点的子节点 = 刀身自己的坐标系）上，而不是挂点：
@@ -1775,303 +2525,194 @@ export function createVoxelRig(
     // 「相对手的固定夹角」，不随手臂姿态漂移。
     const cant = mountCant(w);
     // 基准是 0（待机不撇不滚），所以按权重直接缩放即可；w=1 时与旧值完全相同。
-    const yawMain = (swingBladeYaw ?? 0) * wBlend;
-    const yawOff = (swingBladeYawOff ?? 0) * wBlend;
-    const twMain = (swingBladeTwist ?? 0) * wBlend;
-    const twOff = (swingBladeTwistOff ?? 0) * wBlend;
+    const yawMain = (swingS.swingBladeYaw ?? 0) * wBlend;
+    const yawOff = (swingS.swingBladeYawOff ?? 0) * wBlend;
+    const twMain = (swingS.swingBladeTwist ?? 0) * wBlend;
+    const twOff = (swingS.swingBladeTwistOff ?? 0) * wBlend;
+    // 调试偏置只叠主手：副手（尤其盾）不该被这个旋钮带偏，要调副手写 `bladeTiltOff`
+    const tiltMain = (swingS.swingBladeTilt ?? 0) * wBlend + gripDbg.tilt;
+    const tiltOff = (swingS.swingBladeTiltOff ?? 0) * wBlend;
+
+    /**
+     * v0.9.395：grip 层拆成「安装 × 动画」。
+     *
+     * ```text
+     * q_grip = q_anim(每帧：相对手掌的三轴偏转) · q_install(每武器：刀身相对手掌的固定角)
+     * q_install = Rz(±cant)                     ← weapons.json 配一次
+     * q_anim    = Rx(tilt)·Ry(twist)·Rz(yaw)    ← 剪辑逐帧写
+     * ```
+     *
+     * 旧写法把两者塞进同一组欧拉 —— `Rz(±cant + yaw)`：安装角与动画角在同一个加法里，
+     * 改 `cantDeg` 会连带动 `bladeTwist` 的作用面（两者不是一个量，不该相加）。
+     *
+     * 动画放**外层**（左乘）= 绕手掌轴，就是作者要的「相对手掌旋转」。`tilt = 0` 时
+     * `Ry(tw)·Rz(yaw)·Rz(±cant)` 与旧式 `Ry(tw)·Rz(±cant + yaw)` 逐位相同（Rz 同轴可加），
+     * 所以两套逐帧 golden 一帧不变 —— 这一版只立结构、开第 3 轴，不改观感。
+     */
+    const putGrip = (
+      g: THREE.Object3D, tilt: number, tw: number, yaw: number, sign: number,
+    ): void => {
+      _qGripAnim.setFromAxisAngle(_svX, tilt);
+      _qGripAnim.multiply(_sqSpin.setFromAxisAngle(_svLocalY, tw));
+      _qGripAnim.multiply(_sqSpin.setFromAxisAngle(_svZ, yaw));
+      _qGripInstall.setFromAxisAngle(_svZ, sign * cant);
+      // copy 而不是 `rotation.set`：末端滞后（v9s.171）会在 quaternion 上留下 x 分量，
+      // copy 是整体覆盖，与旧版「x 显式写 0」等价，滞后不会逐帧累积。
+      g.quaternion.copy(_qGripAnim).multiply(_qGripInstall);
+    };
     // 符号：grip 的 +Z 旋转把刀尖推向 −X（角色左侧），所以右手（+X 侧）外撇取负，
     // 左手取正。写反的话两把刀会向中线内收，双持反而更「合」。
     if (leadR) {
-      gripR.rotation.z = -cant + yawMain;
-      gripR.rotation.y = twMain;
-      gripL.rotation.z = cant + yawOff;
-      gripL.rotation.y = twOff;
+      putGrip(gripL, tiltMain, twMain, yawMain, -1);
+      putGrip(gripR, tiltOff, twOff, yawOff, +1);
     } else {
-      gripL.rotation.z = cant + yawMain;
-      gripL.rotation.y = twMain;
-      gripR.rotation.z = -cant + yawOff;
-      gripR.rotation.y = twOff;
+      putGrip(gripR, tiltMain, twMain, yawMain, +1);
+      putGrip(gripL, tiltOff, twOff, yawOff, -1);
     }
+
+    // v9s.171：末端点滞后 —— 必须在 grip 的绝对姿态写完之后，读的才是本帧的剑轴
+    applyTipLag(w, leadR ? 'right' : 'left', leadR ? gripL : gripR, leadR ? mountL : mountR, dt);
+    // v9s.218：背风面抹开（逐顶点形变）。与 tipLag 各管一件事，实验链接里只开这一个。
+    smear.apply(w, dt);
   }
 
   /**
-   * v9s.23：把解出的挥击姿态写进骨骼。
+   * v9s.171 · 武器**末端点滞后**的状态与临时量。
    *
-   * 只写「绝对量」的节点（手臂三轴 + 肘）与「叠加量」的节点（躯干 / 骨盆），
-   * 因为 update() 已在开头把 upper.rotation.x/z、pelvis.position 归零，
-   * 而 2.6 / 2.8 的惯性、落地缓冲、跨步层都在本函数之后才 +=，可以安全叠上去。
-   */
-  function writeSwingPose(p: SwingPose): void {
-    swingBladePitch = p.bladePitch;
-    swingBladePitchOff = p.bladePitchOff;
-    swingBladeTwist = p.bladeTwist;
-    swingBladeTwistOff = p.bladeTwistOff;
-    swingBladeYaw = p.bladeYaw;
-    swingBladeYawOff = p.bladeYawOff;
-    swingLead = p.lead;
-    // v9s.26 整体转体：写在 rig 的 root.rotation.y 上（three-scene 设的是外层
-    // playerRoot，两者叠加，不冲突）。rootYaw 是随挥击曲线摆的带转，spinYaw 是
-    // 按攻击进度单调推的整圈；两者直接相加，收招时 spinYaw=2π≡0、rootYaw=0，
-    // root 自动回正，不需要额外的归零过渡。
-    //
-    // v9s.55：带转同样按 combatPoseW 缩放。update() 每帧把 root.rotation.y 归零，
-    // 收招淡出期间权重已经很低、带转却还是满值，w 归零那帧直接抹掉 0.35 rad（20°）
-    // —— 与剑身仰角是同一个毛病。spin 不缩放：它是整圈，末帧 2π≡0，缩放反而会让
-    // 角色「倒着转回来」。
-    lastRootTurn = p.rootYaw * clamp(combatPoseW, 0, 1) + p.spinYaw;
-    root.rotation.y = lastRootTurn;
-    upper.rotation.y += p.yaw;
-    upper.rotation.x += p.pitch;
-    upper.rotation.z += p.roll;
-    pelvis.position.z += p.pelvisZ;
-    pelvis.position.x += p.pelvisX;
-    if (p.armR) {
-      armR.root.rotation.x = p.armR.pitch;
-      armR.root.rotation.y = p.armR.yaw;
-      armR.root.rotation.z = p.armR.roll;
-      armR.joint.rotation.x = p.armR.elbow;
-    }
-    if (p.armL) {
-      armL.root.rotation.x = p.armL.pitch;
-      armL.root.rotation.y = p.armL.yaw;
-      armL.root.rotation.z = p.armL.roll;
-      armL.joint.rotation.x = p.armL.elbow;
-    }
-  }
-
-  /**
-   * v9s.23：解出本帧姿态，并在**段切换**处做一次短过渡。
+   * `point` 存的是「末端点在世界上**上一刻**的位置」（一阶低通的结果），不是角度、
+   * 也不是角速度积分 —— 存世界点而不是方向，是想让**平移**也参与滞后：角色跑动时
+   * 手整体前移、剑尖晚到，剑身自然向后倾一点；存方向的话匀速跑动会被完全吃掉。
    *
-   * 连击换段时 `attackProgress` 从 1 直接跳回 0，上一段的收势姿态与本段起手
-   * （尤其段 2 起手在左侧、段 3 起手举顶）差得很远，不插值就是「啪」地换姿势。
-   * 这里只在 comboIndex 变化的那一帧冻结起点，用 `segBlend` 秒数平滑过去；
-   * 段内的挥出速度完全不受影响（不引入逐帧平滑，否则会吃掉冲击力）。
+   * 因为存的是位置而不是增量，暂停 / 换武器 / 传送都不会累积出偏移，最多一帧复位。
    */
-  function solveSwingFor(combat: CombatState, dt: number): SwingPose {
-    // v9s.55：姿态采样改成「按阶段推进的剪辑时间轴」，不再走 `swingCurve`。
-    //
-    // 旧链路是 swing ∈ [−1, 1] 过 `(swing+1)/2` 映射到剪辑 t，于是：
-    //   · 起手 t<0.22 恒为 −1（u=0，蓄势）—— 正确，但只有 0.1s 的 poseIn 去接；
-    //   · **收势** swing 从 +1 掉到 0 ⇒ u 从 1 回到 **0.5**，停在「挥到中途」那一帧
-    //     （手臂还举着、身体已转回正前），再淡出到待机 —— 这是「结束 Pose 接不上」
-    //     的直接原因；settle 阶段还把这个半挥姿态定格了整整 0.16s。
-    // 现在按阶段取 u：蓄势段恒 0、挥出段随 active 进度 0→1、收招段恒 1。收势
-    // 交给 `combatPoseW` 的交叉淡出（待机 ↔ 挥出满），时长跟 recovery 走。
-    // clip-lab 的 `setClipT` 语义同步修正为「剪辑时间轴 0..1」（见 app.ts clipLab.preview）。
-    const u = clipLabT !== null ? clamp(clipLabT, 0, 1) : posePhaseU(combat);
-    const target = solveSwingPose(
-      combat.weapon, combat.comboIndex, u * 2 - 1, swingCfg,
-      combat.attackProgress,
-    );
-    if (combat.comboIndex !== swingSeg) {
-      swingFrom = swingPose;
-      swingFade = 0;
-      swingSeg = combat.comboIndex;
-      // v9s.31：混合时长按「两段姿态差 / 目标角速度」算一次并冻结 ——
-      // 快刀（差小）更短不发黏，重击（差大）更长不硬切；段级 blend 可覆写。
-      // 上限用「本段总时长 × 22%」而不是固定值：双剑整段只有 0.35s，
-      // 混合拖到 0.14s 就把挥击本身吃掉了。
-      const segDur = combat.timings.windup + combat.timings.active + combat.timings.recovery;
-      const budget = Math.max(swingCfg.segBlendMin ?? 0.03, segDur * 0.22);
-      swingSpan = autoSegBlend(swingFrom, target, swingCfg, target.blend ?? null, budget);
-    }
-    const span = Math.max(0.008, swingSpan);
-    swingFade = Math.min(1, swingFade + dt / span);
-    const pose = swingFrom && swingFade < 1
-      ? blendSwingPose(swingFrom, target, segEase(swingFade))
-      : target;
-    swingPose = pose;
-    return pose;
-  }
+  const tipLagS = {
+    point: new THREE.Vector3(),
+    valid: false,
+    deg: 0,
+    weapon: '' as string,
+  };
+  const _tlTip = new THREE.Vector3();
+  const _tlGrip = new THREE.Vector3();
+  const _tlDst = new THREE.Vector3();
+  const _tlCur = new THREE.Vector3();
+  const _tlAxis = new THREE.Vector3();
+  const _tlQ = new THREE.Quaternion();
+  const _tlQP = new THREE.Quaternion();
+  const _tlQTmp = new THREE.Quaternion();
 
   /**
-   * v9s.23：肩部（上臂根部）位移 —— 「肩膀在动」的来源。
+   * v9s.171 · 末端点滞后：末端世界点做一阶低通，再把武器**绕握点**转到
+   * 「握点 → 延迟末端点」的方向。
+   *
+   * 为什么绕**握点**而不是剑根或剑心：握点是手的位置，绕它旋转手不动 —— 剑不会脱手，
+   * 而离握点越远的点位移越大，于是「末端滞后、根部不动」正是要的形态。
+   *
+   * 为什么用世界坐标而不是局部角度：滞后要「随运动方向」。世界坐标里既有挥击的转动
+   * （末端点绕握点甩出去），也有跑动 / 转身的平移（手整体前移），两者都该让末端晚到；
+   * 只看局部旋转角会漏掉平移，只看方向会漏掉匀速跑动。
+   *
+   * 每帧只改 grip 的 quaternion（在挂点空间左乘）。下一帧 `applyBladeTarget` 会
+   * 用 `rotation.set(0, y, z)` 写回绝对值，滞后不会逐帧累积。
+   */
+  function applyTipLag(
+    w: WeaponId, side: 'right' | 'left',
+    grip: THREE.Object3D, mount: THREE.Object3D, dt: number,
+  ): void {
+    const cfg = mountCfg.tipLag;
+    const maxRad = ((cfg?.maxDeg ?? 0) * Math.PI) / 180;
+    // v0.9.326：「这把武器有没有末端滞后」读它自己的视图片，不再读全局名单。
+    const on = weaponView?.[w]?.tipLag === true;
+    const part = parts[w][side];
+    // 换武器那一帧方向会突变：直接复位，免得第一帧顶着最大滞后角甩一下
+    if (tipLagS.weapon !== w) {
+      tipLagS.weapon = w;
+      tipLagS.valid = false;
+    }
+    // 收纳中（sheathW > 0）武器被摆到背上，此时再绕握点倒会与收纳轨迹打架
+    const off = !cfg || maxRad <= 1e-4 || !on
+      || (sheathCfg?.enabled === true && sheathS.sheathW > 1e-3);
+    const tipNode = off ? null : part.getObjectByName('bladeTip');
+    if (off || !tipNode) {
+      tipLagS.valid = false;
+      tipLagS.deg = 0;
+      return;
+    }
+    // 本帧刚写完挂点 / 握把姿态，世界矩阵还是上一帧的 —— 上行更新一次（含 bladeTip）
+    tipNode.updateWorldMatrix(true, false);
+    _tlTip.setFromMatrixPosition(tipNode.matrixWorld);
+    _tlGrip.setFromMatrixPosition(grip.matrixWorld);
+    _tlCur.subVectors(_tlTip, _tlGrip);
+    if (_tlCur.lengthSq() < 1e-8) return;
+    _tlCur.normalize();
+
+    if (!tipLagS.valid) {
+      // 首帧 / 复位后：末端点直接对齐，不产生滞后跳变
+      tipLagS.point.copy(_tlTip);
+      tipLagS.valid = true;
+      tipLagS.deg = 0;
+      return;
+    }
+    const tau = Math.max(1e-3, cfg.tau ?? 0.05);
+    // dt = 0（暂停 / 命中定格）时 k = 0：保持当前滞后，不推进也不复位
+    const k = dt > 1e-5 ? 1 - Math.exp(-dt / tau) : 0;
+    tipLagS.point.lerp(_tlTip, k);
+
+    _tlDst.subVectors(tipLagS.point, _tlGrip);
+    if (_tlDst.lengthSq() < 1e-8) return;
+    _tlDst.normalize();
+    let ang = _tlCur.angleTo(_tlDst);
+    if (ang > maxRad) {
+      // 夹到上限：从当前剑轴出发，按「上限 / 实际角」的比例走到滞后方向
+      _tlQTmp.setFromUnitVectors(_tlCur, _tlDst);
+      _tlQ.identity().slerp(_tlQTmp, ang > 1e-6 ? maxRad / ang : 0);
+      _tlDst.copy(_tlCur).applyQuaternion(_tlQ).normalize();
+      ang = maxRad;
+    }
+    tipLagS.deg = (ang * 180) / Math.PI;
+    if (ang < 1e-5) return;
+    // 旋转轴 = 当前剑轴 × 滞后方向（世界），转到挂点空间再左乘到 grip 上
+    _tlAxis.crossVectors(_tlCur, _tlDst);
+    if (_tlAxis.lengthSq() < 1e-10) return;
+    _tlAxis.normalize();
+    mount.getWorldQuaternion(_tlQP).invert();
+    _tlAxis.applyQuaternion(_tlQP);
+    _tlQ.setFromAxisAngle(_tlAxis, ang);
+    grip.quaternion.premultiply(_tlQ);
+  }
+
+  // ==========================================================================
+  // [7/9] 刀身拖影 —— 已抽到 voxel-rig-smear.ts（逐顶点形变，状态自持）
+  // ==========================================================================
+
+  const smear = createBladeSmear({
+    mountCfg, parts, weaponView,
+    skin: smearSkin,
+    attr: smearAttr,
+    base: smearBase,
+    colorAttr: smearColorAttr,
+    colorBase: smearColorBase,
+    weights: smearWeights,
+    sheathW: () => (sheathCfg?.enabled === true ? sheathS.sheathW : 0),
+  });
+
+  /**
+   * v9s.23：肩部运动 —— 「肩膀在动」的来源。
    *
    * 旧版 shoulder.position 是常量，手臂抬到头顶时肩点仍钉在躯干侧面上沿，
    * 读起来像「胳膊装在支架上」。真实人体抬手时肩胛会耸起、前送，挥击时
-   * 同侧肩还会跟着躯干拧出去。这里用**手臂当前的俯仰角**反推三件事：
-   *   - 抬得越高 → 肩越往上（lift，最大 shoulderLift）
-   *   - 抬到身前 → 肩越往前（push，最大 shoulderPush）
-   *   - 双手武器挥击 → 两肩一起向中线内收（让副手够得到柄）
+   * 同侧肩还会跟着躯干拧出去。
    *
-   * 位移始终在 2~4cm 量级：体素方块人的躯干只有 0.4m 高，再大就穿帮。
-   * 每帧无条件写（关闭时写回基准），不依赖是否攻击 —— 走路摆臂也会带一点。
+   * v9s.95：这一层**从位移改成了旋转 + 缩放**，改由锁骨承担：
+   *   - 耸起 → `clavicle.rotation.z`（绕胸骨端转，肩点抬 `L·sinθ`）
+   *   - 前送 → `clavicle.rotation.y`
+   *   - 内收 → 锁骨**变短**（v9s.101 起写 `shoulder.position.x`，不再写 `clav.scale.x`）
+   * 原来那套 `shoulder.position.set(baseX, baseY + lift, push)` 是动画位移：
+   * 位置不再是常量，任何「按构造位置反解」的逻辑（IK 的肩点、挂点对齐）都得跟着改，
+   * 而且位移量不参与旋转，肩点走的是直线而不是弧 —— 抬 4cm 时不明显，放大就穿帮。
+   *
+   * 位移量到角度的换算用 `asin(d / L)`（L = 锁骨长度），所以**手感量级不变**：
+   * `shoulderLift` 仍是「肩点抬多少米」，只是实现换成了转骨头。
    */
-  function applyShoulderPose(attacking: boolean, weapon: WeaponId): void {
-    const baseX = bodyW / 2 + t / 2;
-    // 肩点相对**父节点**：脊柱分段后父节点是 chest（枢轴在躯干顶 `torsoTopY`），要减掉这段。
-    const baseY = bodyH - 0.04 - torsoTopY;
-    if (!swingCfg.enabled) {
-      armL.root.position.set(-baseX, baseY, 0);
-      armR.root.position.set(baseX, baseY, 0);
-      lastShoulder = { lx: -baseX, ly: baseY, lz: 0, rx: baseX, ry: baseY, rz: 0 };
-      return;
-    }
-    const liftMax = Math.max(0, swingCfg.shoulderLift);
-    const pushMax = Math.max(0, swingCfg.shoulderPush);
-    const inw = attacking && weapon === 'greatsword' ? Math.max(0, swingCfg.shoulderIn) : 0;
-    const lift = (pitch: number) => liftMax * clamp((-pitch - 0.5) / 1.45, 0, 1);
-    const push = (pitch: number) => pushMax * clamp((-pitch - 0.2) / 1.9, 0, 1);
-    const lx = -baseX + inw;
-    const ly = baseY + lift(armL.root.rotation.x);
-    const lz = push(armL.root.rotation.x);
-    const rx = baseX - inw;
-    const ry = baseY + lift(armR.root.rotation.x);
-    const rz = push(armR.root.rotation.x);
-    armL.root.position.set(lx, ly, lz);
-    armR.root.position.set(rx, ry, rz);
-    lastShoulder = { lx, ly, lz, rx, ry, rz };
-  }
-
-  /** 攻击跨步：每段攻击在挥出时向前跨一步，连击左右腿交替（单调步序的奇偶决定方向），
-   * 同时重心下沉，让「每一次前移动画都表现出一个跨步」，且连击节奏连贯而非原地比划。 */
-  function applyStep(combat: CombatState, stepDir: number, dt: number): void {
-    if (combat.phase === 'idle' || combat.charging) {
-      stepZ = 0; stepX = 0; stepDip = 0;
-      return;
-    }
-    const p = combat.attackProgress;
-    const swing = swingCurve(p);
-    const forth = Math.max(0, swing);
-    // v9s.41：方向由 attackStepIndex 的奇偶给（每段 +1），不再用 comboIndex ——
-    // 后者 3 连击后会回到 1，第 3 段与下一轮第 1 段同向跨步，看着像「同一个方向连跨两次」。
-    // v8g：幅度外置 + 收敛（旧版硬编码 0.17 / 0.14 / 0.05 在重击时推得过远）。
-    // 大剑额外乘 heavyScale：双手大抡配小跨步，脚由 IK 钉地、身体只小幅前移，
-    // 不会再出现「身体离开腿」。数值缺省时回落到旧值，兼容外部构造的配置对象。
-    const cfg = animCfg.stride;
-    const reach = Number.isFinite(cfg.stepReach) ? cfg.stepReach : 0.17;
-    const side = Number.isFinite(cfg.stepSideReach) ? cfg.stepSideReach : 0.14;
-    const dip = Number.isFinite(cfg.stepDipReach) ? cfg.stepDipReach : 0.05;
-    const heavy = combat.weapon === 'greatsword'
-      ? clamp(Number.isFinite(cfg.heavyScale) ? cfg.heavyScale : 1, 0, 1) : 1;
-    // v9s.41：段间连续。连击在 recovery 中途接续时 progress 归零，`swingCurve` 从
-    // 0.6 直接掉到 0（|swing|≤1 的蓄势段）—— 骨盆一帧内退回 8.7cm、下沉 4cm、
-    // 侧跨方向直接翻号，读起来是「人被打回原地重新起步」。
-    // 段内包络不动，只把三个偏移量做指数趋近（τ≈85ms），换段变成 0.2 秒的体重转移。
-    const k = 1 - Math.exp(-12 * Math.max(0, dt));
-    stepZ += (reach * forth * heavy - stepZ) * k;
-    stepX += (stepDir * side * forth * heavy - stepX) * k;
-    stepDip += (dip * Math.sin(Math.PI * p) * heavy - stepDip) * k;
-    pelvis.position.z += stepZ;                                    // 向前跨步（+Z = 前）
-    pelvis.position.x += stepX;                                    // 左右交替跨步
-    pelvis.position.y -= stepDip;                                  // 重心下沉
-  }
-
-  // v8d：攻击姿态对腿的写入不再零散塞在各武器分支里（旧版只有大剑 / 三连击第 3 段
-  // 会写 legX.root.rotation.x，默认剑盾前两段、双剑、弓、法杖完全不碰腿，
-  // 且幅度只有 ±0.24 rad、仅挥出瞬间非零 —— 这是「拉满权重下半身还是不动」的第二个原因）。
-  // 现在统一由 update() 的「挥击跨步层」按 attackLegWeight 叠加 attackStridePose，
-  // applyCombatPose 只负责上半身与武器姿态，职责单一。
-
-  /**
-   * v9s.29 / v9s.73 · 「不打这一击时」的骨架快照（待机 / 步态姿态）。
-   *
-   * 分两半：
-   *   - **躯干**（`upper`）走四元数快照 `basePose`，攻击层相对「持械站姿」叠增量；
-   *   - **手臂 / 肘 / 骨盆旋转**仍是欧拉逐轴插值 —— 抬臂到 −109° 时四元数→欧拉会
-   *     翻到等价解上，下游按 `rotation.x` 读抬臂角的代码全错（见 `POSE_NODES` 注释）。
-   *   - **位移**没有四元数语义，逐轴插值；`root.rotation.y` 带整圈语义，走最短弧。
-   *
-   * 腿不在快照里 —— 腿的进出由 `attackBlend` 单独负责（它要跟跨步相位对齐）。
-   */
-  type BaseSnap = {
-    upperPX: number; upperPZ: number;
-    pelvisX: number; pelvisY: number; pelvisZ: number; pelvisRX: number; pelvisRZ: number;
-    lrx: number; lry: number; lrz: number; lj: number;
-    rrx: number; rry: number; rrz: number; rj: number;
-    rootY: number;
-  };
-  let baseSnap: BaseSnap | null = null;
-
-  function captureBasePose(): void {
-    baseSnap = {
-      upperPX: upper.position.x, upperPZ: upper.position.z,
-      pelvisX: pelvis.position.x, pelvisY: pelvis.position.y, pelvisZ: pelvis.position.z,
-      pelvisRX: pelvis.rotation.x, pelvisRZ: pelvis.rotation.z,
-      lrx: armL.root.rotation.x, lry: armL.root.rotation.y, lrz: armL.root.rotation.z,
-      lj: armL.joint.rotation.x,
-      rrx: armR.root.rotation.x, rry: armR.root.rotation.y, rrz: armR.root.rotation.z,
-      rj: armR.joint.rotation.x,
-      rootY: root.rotation.y,
-    };
-    capturePoseQuat(POSE_NODES, basePose);
-  }
-
-  /**
-   * v9s.73 · 攻击基准姿势 —— 剪辑作者写关键帧时的「零点」。
-   *
-   * 剪辑数据里的 `bodyYaw / armPitch / bladePitch…` 都是**绝对量**，作者是站在
-   * 「持械站姿」上量的（见 `view.animation.stance`）。把这份站姿单独解出来当参考，
-   * 躯干这一层就变成「相对站姿的偏转」：
-   *
-   * ```text
-   * delta = 站姿⁻¹ ⊗ 攻击姿势        final = 基础姿势 ⊗ slerp(I, delta, w)
-   * ```
-   *
-   * 收益：基础姿势里多出来的东西（体态前倾、走动带转、将来按体型缩放的骨架特征）
-   * 不再被攻击层「一刀切掉」，而是**保留在下面**，攻击叠在上面。
-   * 换体型 / 换武器时只要基准跟着变，剪辑数据不用逐帧重调。
-   *
-   * 只含站姿，**不含体态**：体态是「个性」，在 capture 之后才写进 `upper`（2.96 段），
-   * 本来就叠在攻击之上。要不要在攻击时压掉它是另一个旋钮（`posture.attackKeep`），
-   * 不属于这一层 —— 这一步留给「体态纳入基础」的下一轮。
-   *
-   * `weight` 与步态层写 stance 时用的 `stanceWeight` 同源：换武器的 0.22s 淡入期间，
-   * base 里的站姿只吃到一部分，基准若按满站姿算，delta 会凭空多出剩下的那部分。
-   */
-  function buildAttackReference(stance: StanceViewConfig | null, weight: number): void {
-    const k = clamp(weight, 0, 1);
-    if (!stance || k <= 0) {
-      setPoseNodeIdentity(refPose, PI_UPPER);
-      return;
-    }
-    setPoseNodeEuler(refPose, PI_UPPER, (stance.torsoPitch ?? 0) * k, (stance.torsoYaw ?? 0) * k, 0);
-  }
-
-  /**
-   * v9s.73 · 把「战斗姿态」按权重合成回基础姿态。
-   *
-   * 躯干：`q = base ⊗ slerp(I, 站姿⁻¹ ⊗ attack, k)` —— 四元数增量。
-   * 旧版这里是逐轴欧拉 lerp，大角度扭转时中间帧不沿最短弧走、多轴同转会「先绕开再回来」。
-   *
-   * 手臂 / 肘 / 骨盆 / 位移：保留原来的逐轴插值（理由见 `POSE_NODES`）。
-   * `root.rotation.y` 带整圈语义（`spinYaw ≡ 2π`），必须走最短弧。
-   *
-   * `k = segEase(w)` 保留原来的 smoothstep 手感。
-   */
-  function blendCombatPose(w: number): void {
-    const b = baseSnap;
-    if (!b) return;
-    const k = segEase(clamp(w, 0, 1));
-    // ---- 躯干：四元数增量 ----
-    capturePoseQuat(POSE_NODES, attackPose);
-    deltaPoseQuat(refPose, attackPose, attackDelta);
-    composePoseQuat(basePose, attackDelta, k);
-    // ---- 以下沿用 v9s.29 的逐轴插值 ----
-    const mix = (from: number, to: number): number => from + (to - from) * k;
-    upper.position.x = mix(b.upperPX, upper.position.x);
-    upper.position.z = mix(b.upperPZ, upper.position.z);
-    pelvis.position.x = mix(b.pelvisX, pelvis.position.x);
-    pelvis.position.y = mix(b.pelvisY, pelvis.position.y);
-    pelvis.position.z = mix(b.pelvisZ, pelvis.position.z);
-    pelvis.rotation.x = mix(b.pelvisRX, pelvis.rotation.x);
-    pelvis.rotation.z = mix(b.pelvisRZ, pelvis.rotation.z);
-    armL.root.rotation.x = mix(b.lrx, armL.root.rotation.x);
-    armL.root.rotation.y = mix(b.lry, armL.root.rotation.y);
-    armL.root.rotation.z = mix(b.lrz, armL.root.rotation.z);
-    armL.joint.rotation.x = mix(b.lj, armL.joint.rotation.x);
-    armR.root.rotation.x = mix(b.rrx, armR.root.rotation.x);
-    armR.root.rotation.y = mix(b.rry, armR.root.rotation.y);
-    armR.root.rotation.z = mix(b.rrz, armR.root.rotation.z);
-    armR.joint.rotation.x = mix(b.rj, armR.joint.rotation.x);
-    // v9s.30：整体转体是**整圈角**，必须走最短弧。
-    // 双持第三击原地转一圈（spinYaw 推到 2π），收招淡出时「待机姿态」的 rootY 是 0，
-    // 直接线性插值会从 6.28 一路减到 0 —— 画面上就是转过一圈后又倒着转回去一圈。
-    // 走最短弧时 2π 与 0 差 0，淡出对朝向零影响；半圈被打断才真的回正。
-    root.rotation.y = b.rootY + wrapAngle(root.rotation.y - b.rootY) * k;
-    lastRootTurn = root.rotation.y;
-  }
-
   /**
    * v9s.33 / v9s.72 · 把「躯干总角」沿脊柱链拆到 N 个关节。
    *
@@ -2085,58 +2726,53 @@ export function createVoxelRig(
    * 锥形分配是让缝根本不成立）。
    *
    * 颈段只吃俯仰：头相对躯干反向转 `neck × 总俯仰`，身体压下去时视线仍然平。
-   * 扭转留给 gaze（headYaw），两套来源不打架。
+   * 扭转留给 gaze（spineS.headYaw），两套来源不打架。
    */
-  /** 拆分前的躯干总角：帧尾校验用（null = 本帧没拆分 / 未启用脊柱分段） */
-  let intendedTorso: { x: number; y: number; z: number } | null = null;
-  /** 帧尾校验的残差：> 0 说明有代码在 splitSpine 之后又把 upper 当总角写 */
-  let spineLeak = 0;
+  /**
+   * 本帧躯干总角（`anim/torso.ts`）。
+   *
+   * 从这一版起，**动画层不再把 `upper` 当累加器**：所有「躯干该弯多少」写进这里，
+   * `splitSpine()` 读它一次算出每段。`upper` 退回纯骨骼身份 —— 它只是第 0 段。
+   *
+   * 这不是洁癖：`upper` 双重身份时，「split 之后写 upper」既可能是泄漏（误当总角）
+   * 也可能是设计（腰段额外折角），两者长得一样，守卫只能靠手工改期望值放行。
+   */
+  // v0.9.341：`intendedTorso` / `spineLeak` 搬进 `rig/spine-state.ts`（帧尾守卫要用）。
   /** v9s.34：前馈后的侧向偏移（与纯反馈的差值就是前馈贡献） */
   let lastLateralFf = 0;
 
-  function splitSpine(): void {
-    if (!spineOn) return;
-    const tx = upper.rotation.x;
-    const ty = upper.rotation.y;
-    const tz = upper.rotation.z;
-    for (let i = 0; i < spineSegs; i++) {
-      const k = spineShare[i];
-      spineJoints[i].rotation.set(tx * k, ty * k, tz * k);
-    }
-    const neck = clamp(spineCfg!.neck ?? 0, 0, 1);
-    if (neck > 0) headPivot.rotation.x -= tx * neck;
-    // 记下拆分前的总角，帧尾用它校验「有没有人在 split 之后又把 upper 当总角写」
-    intendedTorso = { x: tx, y: ty, z: tz };
-  }
-
   /**
-   * v9s.70 / v9s.72：把躯干总偏航沿「髋 → 腰 → … → 胸」这条链重新摊一次。
+   * 躯干总角 → 每段骨骼（**全骨架唯一的躯干写入点**）。
    *
-   * 不变量两条：**总角不变**（各级局部角之和）、**胸的世界朝向不变**
-   * （`chest` 在最末端，累计角就是总角）。变的只有中间各级停在髋与胸之间的哪一点。
+   * 旧版拆成两个函数（`splitSpine` 摊俯仰侧倾 + 摊一次偏航，`distributeYaw` 再把偏航
+   * 重摊一遍），中间夹着若干「split 之后往 `upper` 补一笔」的代码。三件事都是把
+   * 「总角」这个值分给几段，分开写只会制造**中间态**：某一刻骨骼上的和既不是总角、
+   * 也不是最终分账，任何在这个窗口里读总角的代码都会拿到错的值。
    *
-   * 为什么必须锚在髋上：旧版腰段从 0 起算（`总角 × 0.58`），下盘 40° 时链上是
-   * 40° → 7° → 24° —— 中间那节先「转回去」再「转出来」，读作腰被拧断。
-   * 锚在髋上之后恒为单调过渡。
+   * 现在一次算完（`solveTorso`），窗口不存在：
+   *  - `total.x` / `total.z` 按 `share` 摊（腰 0.58 / 胸 0.42）；
+   *  - `waist` 只加第 0 段 —— 「总角之外腰再塌一点」本来就不该让胸跟着走；
+   *  - `total.y` 走锚在髋上的累计曲线（v9s.70 的教训在 `spine-chain.ts` 里）。
    *
-   * 三级及以上时用累计曲线（`spineYawCurve`，`x^p` 且 `c(1/2) = chainBlend`），
-   * 三级下是 40° → 31° → 34°… 这类「每级增量递减」的折线 —— 真脊柱在体转时
-   * 也不是均分的：下段先跟、上段补足。两段时曲线退化成旧公式，逐位相同。
+   * 不分段时 `upper` 就是整根躯干，直接落地（此时 `share = [1]`，`solveTorso`
+   * 退化成恒等映射，走同一条路径可以少一个「两种模式」的分叉）。
    */
-  function distributeYaw(): void {
-    if (!spineOn) return;
-    let total = 0;
-    for (let i = 0; i < spineSegs; i++) total += spineJoints[i].rotation.y;
-    const hip = lower.rotation.y;
-    // prev 从 **0** 起算（`upper` 的父节点是 pelvis，不是 lower）：
-    // 每级的局部角 = 世界角之差，末级的世界角必须是 total，否则整条链会平白
-    // 少掉一个 hip（实测漏 0.2 rad，头部跟着转、帧尾守卫报 leak）。
-    let prev = 0;
+  function splitSpine(): void {
+    solveTorso(torsoPose, torsoPose.waist, lower.rotation.y, spineShare, spineCumul, spineAngleBuf);
     for (let i = 0; i < spineSegs; i++) {
-      const world = hip + (total - hip) * spineCumul[i];
-      spineJoints[i].rotation.y = world - prev;
-      prev = world;
+      spineJoints[i].rotation.set(
+        spineAngleBuf[i * 3], spineAngleBuf[i * 3 + 1], spineAngleBuf[i * 3 + 2],
+      );
     }
+    // 颈段只吃俯仰：头相对躯干反向转，身体压下去时视线仍然平（扭转留给 gaze）
+    const neck = clamp(spineCfg?.neck ?? 0, 0, 1);
+    // 颈段只吃俯仰：身体压下去时头相对躯干反向抬，视线仍然平（扭转留给 gaze）。
+    // 写的是**来源**（`headPitch`），不是关节的另一根轴 —— 朝向由 `putHead()` 合成。
+    if (neck > 0) { spineS.headPitch -= torsoPose.x * neck; putHead(); }
+    // 帧尾守卫的期望值：**各段之和**（总角 + 腰额外折）。
+    // 旧版这里只记总角，waist 那一笔靠事后 `intendedTorso.x += waist` 补 ——
+    // 等于把尺子改短来让守卫闭嘴。现在摊分器知道 waist，期望值一次说对。
+    spineS.intendedTorso = { x: torsoPose.x + torsoPose.waist, y: torsoPose.y, z: torsoPose.z };
   }
 
   /**
@@ -2166,6 +2802,21 @@ export function createVoxelRig(
   }
 
   /**
+   * v0.9.311：躯干实际继承到肩的**模型空间俯仰**（rad）。
+   *
+   * `torsoTotal().pitch` 是各节 `rotation.x` 的算术和 —— 每节各自做一次 YXZ，
+   * 躯干扭转时这个和并不等于末端的世界俯仰（偏航把俯仰轴转向侧向）。
+   * 手臂要「抵消掉自己继承到的那一份」，所以要的是整条链分解出来的实际角度。
+   *
+   * `quatInModel` 只乘四元数、不读世界矩阵，因此可以在 `splitSpine()` 刚写完
+   * 关节、矩阵还没刷新的时刻调用（3.1 就是那一刻）。
+   */
+  function torsoPitchInModel(): number {
+    const q = quatInModel(chest, root);
+    return _torsoEuler.setFromQuaternion(q, 'YXZ').x;
+  }
+  const _torsoEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  /**
    * v9s.33 · 平衡读数 + 自动配重（每帧末尾，所有姿态层与 IK 都写完之后）。
    *
    * 质点模型（质量按体素比例分配，总量不需要归一化）：
@@ -2179,8 +2830,8 @@ export function createVoxelRig(
    */
   function updateBalance(c: CharacterState, dt: number): void {
     if (!balanceCfg?.enabled) {
-      lastBalance = null;
-      balanceShift = 0;
+      balanceS.lastBalance = null;
+      balanceS.balanceShift = 0;
       return;
     }
     root.updateWorldMatrix(true, true);
@@ -2202,17 +2853,17 @@ export function createVoxelRig(
       add(chest, 0.24);
     }
     add(pelvis, 0.12);
-    add(armL.hand, 0.05);
     add(armR.hand, 0.05);
-    add(legL.joint, 0.15);
+    add(armL.hand, 0.05);
     add(legR.joint, 0.15);
-    const blade = currentWeapon ? readBlade(parts[currentWeapon].right) : null;
+    add(legL.joint, 0.15);
+    const blade = weaponS.currentWeapon ? readBlade(parts[weaponS.currentWeapon].right) : null;
     if (blade) {
       points.push({
         x: (blade.base.x + blade.tip.x) / 2,
         y: (blade.base.y + blade.tip.y) / 2,
         z: (blade.base.z + blade.tip.z) / 2,
-        mass: currentWeapon === 'greatsword' ? 0.09 : 0.04,
+        mass: traitsOfWeapon(weaponS.currentWeapon).gripMass,
       });
     }
 
@@ -2222,7 +2873,7 @@ export function createVoxelRig(
     let minX = Infinity; let maxX = -Infinity;
     let minZ = Infinity; let maxZ = -Infinity;
     let groundedFeet = 0;
-    for (const leg of [legL, legR]) {
+    for (const leg of [legR, legL]) {
       leg.tip.getWorldPosition(tmp);
       // 支撑面始终取**双脚**（含抬起的脚的地面投影）：
       // 走路本来就是单脚支撑 + 另一只脚马上落地，若只算着地脚，支撑框会在一帧内
@@ -2240,18 +2891,18 @@ export function createVoxelRig(
 
     // 用位置差分取实际速度（含 lunge / 击退 / 闪现），velocity 不含 impulse
     let vx = 0; let vz = 0;
-    if (Number.isFinite(balanceBodyX) && dt > 1e-5) {
-      vx = clamp((c.position.x - balanceBodyX) / dt, -20, 20);
-      vz = clamp((c.position.z - balanceBodyZ) / dt, -20, 20);
+    if (Number.isFinite(balanceS.balanceBodyX) && dt > 1e-5) {
+      vx = clamp((c.position.x - balanceS.balanceBodyX) / dt, -20, 20);
+      vz = clamp((c.position.z - balanceS.balanceBodyZ) / dt, -20, 20);
     }
-    balanceBodyX = c.position.x;
-    balanceBodyZ = c.position.z;
+    balanceS.balanceBodyX = c.position.x;
+    balanceS.balanceBodyZ = c.position.z;
 
     const res = solveBalance(points, { minX, maxX, minZ, maxZ }, vx, vz, balanceCfg);
-    lastBalance = res;
+    balanceS.lastBalance = res;
 
     // ---- 自动配重（只处理侧向）----
-    if (!balanceCfg.autoCounter) { balanceShift = 0; return; }
+    if (!balanceCfg.autoCounter) { balanceS.balanceShift = 0; return; }
     const rightX = Math.cos(c.bodyYaw);
     const rightZ = -Math.sin(c.bodyYaw);
     const dx = res.xcomX - res.centerX;
@@ -2268,7 +2919,7 @@ export function createVoxelRig(
     // 从 45% 半宽就开始轻微配重（不是等到真的踩到边缘才动）：
     // 手臂能贡献的质心位移只有几毫米，早一点、小一点，才不会在边缘突然一抽。
     const latDeficit = Math.abs(lateralFf) - 0.45 * res.halfX;
-    lastLatDeficit = latDeficit;
+    balanceS.lastLatDeficit = latDeficit;
     let target = 0;
     if (latDeficit > 0.002 && res.grounded) {
       // 上半身约占体重 60%，平移骨盆 x 米 ≈ 质心移动 0.6x 米；
@@ -2279,171 +2930,128 @@ export function createVoxelRig(
     // 负载加权：偏得越多越急，避免「慢慢挪」追不上快速横移
     const load = Math.abs(lateralFf) / Math.max(1e-4, res.halfX);
     const rate = Math.max(0.1, counterRateFor(balanceCfg.counterRate, load, balanceCfg.counterBoost ?? 0));
-    balanceShift += (target - balanceShift) * (1 - Math.exp(-rate * dt));
+    balanceS.balanceShift += (target - balanceS.balanceShift) * (1 - Math.exp(-rate * dt));
   }
 
-  function applyCombatPose(combat: CombatState, dt: number): void {
-    // 每帧复位可变的武器部件，避免姿态残留
-    bowModel.drawString.position.z = -0.06;
-    arrowModel.position.z = 0;
-    staffModel.orb.scale.setScalar(1);
-    // v9s.73：`upper.rotation.y` 归零前先记下基础值（持械站姿扭转 + 下盘带转）。
-    // 攻击层写的是**绝对** y（`+= p.yaw`，前提是这里归零），基础值由 `blendCombatPose`
-    // 从快照里加回来；不攻击时没有 blend，必须在返回前原样恢复 ——
-    // 否则剑盾侧身站姿的 0.12 rad 会被这一句清零（实测躯干扭转 0.12 → 0）。
-    const baseUpperY = upper.rotation.y;
-    upper.rotation.y = 0;
-
-    if (combat.charging && combat.weapon === 'bow') {
-      // 蓄力：左手持弓前伸，右手拉弦后移，箭随蓄力后拉
-      // v8g：肘关节弯曲方向修正 —— 骨架里手臂沿 -Y 伸出，rotation.x 为正会把前臂
-      // 折向 -Z（身后）变成「反关节」；人体屈肘应朝 +Z（身前），故所有肘角取负。
-      const q = combat.charge;
-      armL.root.rotation.x = -1.25;
-      armL.joint.rotation.x = -0.15;
-      armR.root.rotation.x = 0.35 + q * 0.3;
-      armR.joint.rotation.x = -1.15;
-      bowModel.drawString.position.z = -0.06 - q * 0.22;
-      arrowModel.position.z = -q * 0.3;
-      upper.rotation.y = -0.22;
+  /**
+   * v9a：派生招姿态（纯表现）。派生招刻意不进 combat.phase（保持 idle，
+   * 才能与引导 / 普通连击正交），所以 applyCombatPose 会直接 return，这里单独叠加。
+   *
+   * v0.9.332：**全量走数据驱动剪辑**。`view.animation.swing.linkClips` 给出
+   * `link.kind → 剪辑 id` 的映射，剪辑与普通连击共用 `pose-clip` 的语义通道格式
+   * （躯干拧转 / 骨盆 / 双臂 / 剑身世界仰角 / 刃面滚转）。于是「专门做一个招式动作」
+   * = 在 `view.animation.swing.clips` 里写一条关键帧 + 加一行映射，不用改 TS。
+   *
+   * 这里原本最后还有一条「举盾前撞」的通用程序化兜底（`leanDeg` / `shieldPitchDeg` /
+   * `pelvisReach` 三个配置项算出 4 个角度），盾冲与接敌冲锋都落在它上面。它已经烘焙成
+   * `ss.shield-charge` / `ds.engage-charge` 两条剪辑：那条曲线的三个拐点（t=0 / 0.3 / 0.7）
+   * 正好是分段线性，四帧剪辑**逐位**复现，所以删兜底这件事在画面上是零漂移的。
+   *
+   * 于是 `2.06 link` 的输入只剩「剪辑 + progress」，姿态的全部作者权都在数据里 ——
+   * 想调盾冲前倾多少度，改 JSON，不改代码，也不用再问「这个角度是谁写的」。
+   */
+  function applyLinkPose(link: LinkState | undefined, combat: CombatState): void {
+    if (!link || link.phase === 'idle') {
+      // 派生招结束 / 被打断：清游标。下一次进场（哪怕是同一条剪辑）从 0 重扫，
+      // 否则「同一招连着放两次」第二次一条标记都收不到。
+      markSweeps.link.poll(null, 0);
       return;
     }
-
-    // v9s.29：收招淡出期间（combatPoseW > 0）继续写战斗姿态，让交叉淡出有「来源」；
-    // 权重归零后才清状态。否则最后一帧直接跳回待机，淡出就白做了。
-    // v9s.55：权重归零就交还待机 —— 不再要求 phase 先回 idle。
-    // 旧条件会在 `settle` 期间「权重已是 0、却仍写满挥出姿态」：混合函数在 w=0 时
-    // 不再被调用，骨骼就停在挥出帧上，直到 settle 结束那一帧被 update 开头整体归零
-    // —— 收招最后一帧硬切（实测单帧 1.4 rad，比硬切 A/B 还差）。
-    if (combatPoseW <= 0.001) {
-      // 收招：清空段间过渡状态，下次起手从本段起手帧开始（不继承上一轮收势）
-      swingFrom = null;
-      swingPose = null;
-      swingSeg = 0;
-      swingFade = 1;
-      swingSpan = Math.max(0.008, swingCfg.segBlend);
-      swingBladePitch = null;
-      swingBladePitchOff = null;
-      swingBladeTwist = null;
-      swingBladeTwistOff = null;
-      swingBladeYaw = null;
-      swingBladeYawOff = null;
-      // 收招：握点回到默认位置（否则下一轮起手会从上一轮滑到的地方开始）
-      gripSlide = NaN;
-      // 内收量也归位（否则最后一段停在举顶时会带着 0 内收进待机）
-      if (combat.weapon === 'greatsword') {
-        mountR.position.x = -Math.max(0, mountCfg.twoHandInsetX ?? 0);
-      }
-      // 不攻击：交还基础姿势的偏航（持械站姿扭转，无 blend 可加回来）
-      upper.rotation.y = baseUpperY;
+    const clipId = swingCfg.linkClips?.[link.kind];
+    const clip = clipId ? swingCfg.clips?.[clipId] : null;
+    // 没配剪辑 = 不接管（交还基础姿态）。**不**回退到手写角度：那等于同一套动作留两份
+    // 实现，数据改了兜底不跟。覆盖由 `tests/link-clip-coverage.test.ts` 锁死。
+    if (!clip || clip.keys.length === 0) {
+      markSweeps.link.poll(null, 0);
       return;
     }
+    const t = clamp(link.progress, 0, 1);
+    applyLinkClipPose(clip, combat, t);
+    // v0.9.333 · 派生招的进度就是 `link.progress`（windup+active+recovery 已归一化，
+    // 单调），与剪辑时间轴 1:1，所以标记位置可以直接按它扫。
+    enqueueMarks('link', markSweeps.link.poll(clip, t));
+  }
 
-    // settle 停顿阶段：attackProgress 定格为 1，姿态保持收势末态，形成「前移 → 定住」的节奏
-    const swing = swingCurve(combat.attackProgress);
-    const back = Math.max(0, -swing);
-    const forth = Math.max(0, swing);
-
-    // 法杖技能（引导飞弹 / 电环）已抽离到 abilities 模块，法杖不再进入近战 AttackPhase，
-    // 因此这里没有法杖施法姿态；引导姿态由 update() 的 applyChannelPose() 单独覆盖（v7c #12）。
-    if (combat.weapon === 'bow') {
-      armL.root.rotation.x = -1.2;
-      armL.joint.rotation.x = -0.15;
-      armR.root.rotation.x = 0.9 - forth * 0.8;
-      armR.joint.rotation.x = -0.3;
-    } else if (combat.weapon === 'greatsword') {
-      if (swingCfg.enabled) {
-        // v9s.23：三段各自一条关键帧曲线（右→左 / 左→右 / 举顶下劈），
-        // 躯干扭转 + 前后倾 + 骨盆重心一起给出，手臂只做小幅内收让副手够得到柄。
-        writeSwingPose(solveSwingFor(combat, dt));
-      } else {
-        // v9s.22 姿态：双手前伸、三段共用同一条曲线（保留作 A/B 对照）
-        const both = -1.6 * back + 1.25 * forth;
-        const heavy = clamp(
-          Number.isFinite(animCfg.stride.heavyScale) ? animCfg.stride.heavyScale : 1, 0, 1,
-        );
-        armR.root.rotation.x = both;
-        armR.joint.rotation.x = -(0.25 + back * 0.4);
-        armL.root.rotation.x = both + 0.06;
-        armL.joint.rotation.x = -(0.32 + back * 0.4);
-        armL.root.rotation.z = 0.42;
-        armR.root.rotation.z = 0;
-        const armFwd = -Math.sin(armR.root.rotation.x);
-        armR.root.rotation.y = -0.72 * Math.tanh(armFwd * 4);
-        upper.rotation.y = -0.2 * swing * heavy;
-      }
-    } else {
-      if (swingCfg.enabled) {
-        writeSwingPose(solveSwingFor(combat, dt));
-      } else {
-        // 剑类三连击（v9s.22 旧姿态）：段1 右上劈、段2 左横斩、段3 双手大力下劈
-        const seg = combat.comboIndex;
-        if (seg === 1) {
-          armR.root.rotation.x = -1.7 * back + 1.1 * forth;
-          armR.joint.rotation.x = -(0.2 + back * 0.5);
-          armL.root.rotation.x = 0.1;
-          upper.rotation.y = -0.18 * swing;
-        } else if (seg === 2) {
-          armL.root.rotation.x = -1.5 * back + 1.0 * forth;
-          armL.joint.rotation.x = -(0.2 + back * 0.5);
-          armR.root.rotation.x = 0.2;
-          upper.rotation.y = 0.45 * -swing;
-        } else {
-          const both = -1.9 * back + 1.2 * forth;
-          armL.root.rotation.x = both;
-          armR.root.rotation.x = both;
-          armL.joint.rotation.x = -(0.15 + back * 0.4);
-          armR.joint.rotation.x = -(0.15 + back * 0.4);
-          upper.rotation.y = -0.3 * swing;
+  /**
+   * v9s.129 · 把一条 **derived-move 剪辑**按 `link.progress` 采样并写进骨架。
+   *
+   * 与 `solveSwingPose` 的区别：
+   *  - 时间轴直接用 `link.progress`（已是 windup+active+recovery 归一化），不做段间混合
+   *    —— 派生招是单段一次性动作，没有「下一段」要过渡；
+   *  - 幅度仍乘 `weaponScale × bodyScale`，与普通连击共用同一套全局手感旋钮；
+   *  - 写入 `swingBladePitch*` 后把 `linkBladeW` 置 1，让 `applyBladeTarget` 用剪辑的
+   *    世界仰角反解挂点（否则剑身会被待机仰角顶住，手臂挥了剑不跟）。
+   */
+  function applyLinkClipPose(clip: PoseClip, combat: CombatState, t: number): void {
+    const sample = samplePoseClip(clip, clamp(t, 0, 1));
+    const wScale = clamp(swingCfg.weaponScale?.[combat.weapon] ?? 1, 0, 2);
+    const bodyScale = Number.isFinite(swingCfg.bodyScale) ? Math.max(0, swingCfg.bodyScale) : 1;
+    const body = wScale * bodyScale;
+    const lead: 'R' | 'L' = (clip.lead ?? 'R') === 'L' ? 'L' : 'R';
+    const mkArm = (p: number, y: number, r: number, e: number): SwingArm => ({
+      pitch: p * wScale, yaw: y * wScale, roll: r * wScale, elbow: e * wScale,
+    });
+    // 副手通道：数据没写就不接管（大剑的左臂交给握持 IK；双刀两把都要挥则必须写全）
+    const hasOff = clipHasChannel(clip, 'armRPitch') || clipHasChannel(clip, 'armRYaw')
+      || clipHasChannel(clip, 'armRRoll') || clipHasChannel(clip, 'elbowR');
+    const mainArm = mkArm(sample.armPitch, sample.armYaw, sample.armRoll, sample.elbow);
+    const offArm = hasOff
+      ? mkArm(sample.armRPitch, sample.armRYaw, sample.armRRoll, sample.elbowR)
+      : null;
+    const dual = traitsOfWeapon(combat.weapon).offHand === 'mirror';
+    const pose: SwingPose = {
+      yaw: sample.bodyYaw * body,
+      rootYaw: sample.rootYaw * body,
+      spinYaw: 0,
+      pitch: sample.bodyPitch * body,
+      roll: sample.bodyRoll * body,
+      pelvisZ: sample.pelvisZ * body,
+      pelvisX: sample.pelvisX * body,
+      armL: lead === 'R' ? mainArm : offArm,
+      armR: lead === 'R' ? offArm : mainArm,
+      // v9s.166：预览同样吃腿通道，否则试拍的姿势与真机不一致
+      legs: clipHasChannel(clip, 'hipR') || clipHasChannel(clip, 'hipL')
+        || clipHasChannel(clip, 'kneeR') || clipHasChannel(clip, 'kneeL')
+        ? {
+          hipR: sample.hipR, hipL: sample.hipL,
+          kneeR: sample.kneeR, kneeL: sample.kneeL,
         }
-      }
-    }
-
-    // v9s.23：双手武器的内收量随手臂抬高衰减。
-    // `twoHandInsetX` 是为了让副手够得到柄（肩距 0.6、单臂 0.42），但它把剑柄
-    // 从 x=0.30（头右侧外）拉到 x=0.15 —— 一旦举过头顶，那截 0.46m 的下段柄
-    // 正好从头顶穿出来（实测段 3 起手剑柄插在头里）。举高时取消内收，剑回到
-    // 头侧；副手靠握点滑动 + 臂长拉伸去够，够不到时允许短暂半松。
-    if (combat.weapon === 'greatsword') {
-      const raise = clamp((-armR.root.rotation.x - 1.3) / 1.2, 0, 1);
-      mountR.position.x = -Math.max(0, mountCfg.twoHandInsetX ?? 0) * (1 - raise);
-    }
-
-    // 各武器统一的跨步覆盖（在武器姿态之上再叠加前向 / 左右步幅）
-    applyStep(combat, attackStepIndex % 2 === 0 ? 1 : -1, dt);
-  }
-
-  /**
-   * 法杖引导姿态（v7c #12）：按住攻击键时举杖前指、法球放大并轻微脉动。
-   * 只覆盖上半身手臂与法球，保留下半身步态 —— 「按住可移动引导」才成立。
-   * 脉动用 Core 的 gaitPhase 驱动，不引入表现层本地时间，暂停 / 时间缩放下仍同步。
-   */
-  function applyChannelPose(channeling: boolean, gaitPhase: number): void {
-    if (!channeling) return;
-    armR.root.rotation.x = -1.05;
-    armR.joint.rotation.x = -0.35;
-    armL.root.rotation.x = -0.45;
-    armL.joint.rotation.x = -0.2;
-    upper.rotation.y = -0.12;
-    staffModel.orb.scale.setScalar(1.25 + 0.12 * Math.sin(gaitPhase * 2));
-  }
-
-  /**
-   * v9a：剑盾「冲锋盾击」姿态（纯表现）。派生招刻意不进 combat.phase（保持 idle，
-   * 才能与引导 / 普通连击正交），所以 applyCombatPose 会直接 return，这里单独叠加：
-   * 蓄力收盾 → 前撞举盾 → 收势回正，两端自动归零，不残留、不与步态 / IK 打架。
-   */
-  function applyLinkPose(link?: LinkState): void {
-    if (!link || link.phase === 'idle') return;
-    const t = link.progress;
-    const q = t < 0.3 ? -0.35 + (t / 0.3) * 1.35
-      : t < 0.7 ? 1 : Math.max(0, 1 - (t - 0.7) / 0.3);
-    const DEG = Math.PI / 180;
-    upper.rotation.x += linkView.leanDeg * DEG * q;
-    armL.root.rotation.x -= linkView.shieldPitchDeg * DEG * q; // 持盾臂前伸（负 = 朝身前 +Z）
-    armL.joint.rotation.x -= 0.22 * q;
-    armR.root.rotation.x -= 0.3 * q;
-    pelvis.position.z += linkView.pelvisReach * Math.max(0, q);
+        : null,
+      bladePitch: sample.bladePitch,
+      bladePitchOff: clipHasChannel(clip, 'bladePitchOff') ? sample.bladePitchOff : null,
+      bladeTwist: sample.bladeTwist,
+      bladeTwistOff: clipHasChannel(clip, 'bladeTwistOff')
+        ? sample.bladeTwistOff
+        : (dual ? sample.bladeTwist : 0),
+      bladeTilt: sample.bladeTilt,
+      bladeTiltOff: clipHasChannel(clip, 'bladeTiltOff')
+        ? sample.bladeTiltOff
+        : (dual ? sample.bladeTilt : 0),
+      bladeYaw: sample.bladeYaw,
+      bladeYawOff: clipHasChannel(clip, 'bladeYawOff') ? sample.bladeYawOff : -sample.bladeYaw,
+      shieldSweep: sample.shieldSweep,
+      shieldRoll: sample.shieldRoll,
+      shieldFollow: clamp(sample.shieldFollow, 0, 1),
+      lead,
+      kind: clip.kind ?? 'link',
+      strike: t,
+      blend: null,
+    };
+    // 派生招的整体转体按满权重写（combatPoseW 恒为 0，不能拿它缩放）
+    combatStage.writeSwingPose(pose, 1);
+    // v0.9.332：**剪辑没写剑身就不接管剑身**。
+    //
+    // 以前这里是恒 `1`。于是「没配 bladePitch 的剪辑」（盾冲 / 接敌冲锋）会把
+    // `swingBladePitch` 写成 0，再拿这个 0 去参与反解 —— 剑瞬间被掰到水平，
+    // 而 `bladePitchOff` 也变成非 null，剑盾的盾面还会从「跟着小臂」切到
+    // 「目标姿态反解」。两条都是「数据没表态，代码替它表态」。
+    //
+    // 现在按通道是否真的出现过决定：写过 = 接管，没写 = 留给待机 / 站姿。
+    linkS.linkBladeW = clipHasBladeChannels(clip) ? 1 : 0;
+    linkS.linkDbgKind = clip.kind ?? '';
+    linkS.linkDbgT = t;
+    linkS.linkDbgW = 1;
+    linkS.linkDbgBladePitch = swingS.swingBladePitch;
   }
 
   /**
@@ -2469,1243 +3077,739 @@ export function createVoxelRig(
     };
   }
 
-  /** v9s.54：驱动量死区 —— 小于 0.6 rad/s² 的输入推不动一根胡子，留着只会慢慢漂。 */
-  const deadzone = (v: number): number => (Math.abs(v) < 0.6 ? 0 : v);
+  // 构造期对 `pelvis.position.y = legLength` 这类写入还在缓冲里，先落一次 ——
+  // 首帧渲染之前就可能有人读 `group` 的世界矩阵。
+  commitPose();
+
+  // ==========================================================================
+  // [8/9] 帧流水线 —— 这一段只剩四个层函数（`1.1 stance` / `2.05 channel` /
+  //       `2.06 link` / `2.5 hurt`）与帧首复位。其余全部出闭包：
+  //         1.0 lower  → rig/lower-stage.ts      2.0 combat → rig/combat-stage.ts
+  //         2.6~2.9    → rig/overlay-stage.ts    3.0 spine  → rig/spine-stage.ts
+  //       层之间**靠帧板（`FrameBoard`）交接**，不靠返回值链 —— 所以任何一层都能
+  //       单独关权重，而不用改邻居的签名。声明在 [8.5/9] 的表里，`order` 即执行顺序。
+  // ==========================================================================
 
   /**
-   * v9s.54：手臂避让 —— 手挥到脸前时把胡子推向另一侧，否则剑会从胡子中间穿过去。
+   * 帧内黑板（v0.9.323）。原先是这里的 `interface PoseFrame` + 一个局部 `const frame`，
+   * 只在 `runLegacyStack` 的作用域里活着 —— 段一拆成层就拿不到。
    *
-   * 判据是手在**头部局部坐标**里的位置：在前方（z > 0）、横向够近（|x| < 0.3）、
-   * 低于下巴（y < 0.06），三者同时成立才算威胁。不做真正的碰撞求解 ——
-   * 方块风格里「看起来躲开了」就够了，代价只有每帧 2 次 getWorldPosition。
+   * 现在提到闭包级、每帧复用（零分配）：`runLower` 帧首赋值输入，`1.x` 层写产出，
+   * `2.x` / `3.x` 只读。字段归属见 `anim/frame-board.ts`。
+   *
+   * 里面分两类，别混：**只读输入**（本帧算出来、若干层都要用，如 `frameDt` 与钳过的
+   * `dt` —— 前者暂停时为 0、腕部要冻住，后者下限 1/240、所有平滑用它）与
+   * **层间产出**（`drive` / `plantPhase` / `stopChest` …）。跨帧的量不进来：
+   * 它们在各自 state 对象里，免得一个值有两个入口。
    */
-  function beardAvoid(): { pitch: number; roll: number } {
-    if (!beardPivots.length) return { pitch: 0, roll: 0 };
-    headPivot.updateWorldMatrix(true, false);
-    let push = 0;
-    let side = 0;
-    for (const limb of [armL, armR]) {
-      limb.hand.getWorldPosition(beardTmp);
-      headPivot.worldToLocal(beardTmp);
-      const a = beardAvoidAt(beardTmp.x, beardTmp.y, beardTmp.z);
-      if (a.push > 0) {
-        push = Math.max(push, a.push);
-        side += a.side;
-      }
+  const frame: FrameBoard = createFrameBoard();
+
+  /**
+   * `1.0 lower` 这一层（v0.9.339 搬到 `rig/lower-stage.ts`）。
+   *
+   * 这里只做**装配**：把骨骼槽、每帧状态、构造期配置交给工厂，拿回 `runLower`。
+   * 依赖清单就是 `LowerStageDeps` 的字段 —— 想在这一层里加一个依赖，得先改那个类型，
+   * 抄漏一个编译不过。这正是搬出组合根想要的约束（以前它们是 500 行的隐式闭包）。
+   */
+  const lowerStage = createLowerStage({
+    bones: {
+      hipRj, hipLj, kneeRj, kneeLj, shR, shL, elR, elL, hipsJ, hipsP,
+      hipOrder: HIP_ORDER, shoulderOrder: SHOULDER_ORDER,
+    },
+    pelvis: { acc: pelvisAccum, nodes: pelvisOffsetNodes, realPelvis: pelvisReal, realLower: lowerReal },
+    cfg: {
+      animCfg, gaitCfg, leanCfg, ikConfig, ori, sheathCfg, moveSpeed, pelvisScale, kneeSink,
+      legLength: v.legLength, idleCfg, posture,
+    },
+    st: {
+      motion, weaponS, combatS, driveS, stopS, postureS, sinkL,
+      gaitAsmS, gaitAsmInput, stopSettleIn, takeoverIn, startS, sheathS, clock,
+    },
+    frame, framePose,
+    mark, landPulse: stepLandPulse, mixStance,
+  });
+  const runLower = lowerStage.runLower;
+
+  /**
+   * 足 IK 流水线（`4.00 ~ 4.06`）—— v0.9.340 搬去 `rig/foot-stage.ts`。
+   *
+   * deps 的五组就是这一层的依赖清单：骨骼 / 骨盆 / 状态机 / 配置 / io。
+   * `getStretch` 是 getter 而非快照 —— `2.9 stretch` 每帧整体重算 `lastStretch`，
+   * 传对象会永远读到搬出那一刻的那一份。
+   *
+   * `callFrameTail` 把 5~6.5 段（平衡 / 呼吸 / 脊柱守卫 / 武器收纳）绕回组合根：
+   * 那四件事横跨脊柱与武器，等 `3.0 spine` 自己搬走时再归位。
+   */
+  const footStage = createFootStage({
+    bones: { root, legR, legL, pelvisReal, lowerReal, legLength: v.legLength },
+    pelvis: { acc: pelvisAccum, nodes: pelvisOffsetNodes },
+    states: {
+      footPlant, turnFeet, pelvisDropState, contactS, contactCfg,
+      lowerOwnerS, driveS, stopS, combatS, motion,
+    },
+    cfg: { gaitCfg, moveSpeed, kneeSink, posture },
+    io: {
+      commitPose, flushPelvis, mark, pullLegsFromBones, fitLowerLeg,
+      pose, getStretch: () => overlayS.stretch,
+      // `spineStage` 在下面几行才创建 —— 箭头体内引用，调用时已初始化。
+      callFrameTail: (f) => spineStage.runFrameTail(f),
+    },
+  });
+
+  /**
+   * `3.0 spine`（`3.x` + 帧尾 `5~6.5` + `6.6` 挂点）—— v0.9.341 也搬出去了。
+   *
+   * 与 `footStage` 的区别：它的 dpes 里有**一批共享可写状态**（`spineS`）与
+   * 一堆工具函数。前者是「2.x 写、3.x 定稿」的中场，后者是三十来个只读入口 ——
+   * 传引用即可，逻辑一行没动。
+   */
+  const spineStage = createSpineStage({
+    bones: { root, lower, upper, chest, torso, armL, armR, hp, handLowCorners },
+    pelvis: { acc: pelvisAccum, nodes: pelvisOffsetNodes },
+    frame,
+    pose: { framePose, torsoPose, restPose },
+    states: {
+      spineS, motion, combatS, weaponS, sheathS, socketS, postureS, swayDbg,
+      sheathGripWorldL, sheathGripWorldR,
+      getHurtPose: () => lastHurtPose,
+      getStretch: () => overlayS.stretch,
+    },
+    cfg: {
+      gaitCfg, ikConfig, leanCfg, mountCfg, sheathCfg, moveSpeed, pelvisScale,
+      armLen, legLen, torsoBasePitch, torsoBaseWaist, postureMaxTotal: POSTURE_MAX_TOTAL,
+      hunch, posture, breathOn, spineOn, parts,
+    },
+    tools: {
+      addTorso, chestYawFromHip, splitSpine, torsoTotal, torsoPitchInModel, pitchInModelSpace,
+      pullArmFromBones, putHead, putHeadLevel,
+      applyWrist, applyBladeTarget, secondaryGripSpec, drawGrabSpec, applySheath,
+      grabWeight, traitsOfWeapon, mountProfile,
+      armTargetOf, solveArmTargets, solveHandFloor, lowestCornerY, updateBalance, breathScale,
+      commitPose, flushPelvis, mark,
+    },
+    footStage,
+  });
+  const runSpine = spineStage.runSpine;
+
+  /**
+   * `2.0 combat`（v0.9.342 搬到 `rig/combat-stage.ts`）。
+   *
+   * 这一团是「攻击姿态本体 + 它的三个下游」（段间过渡 / 写骨骼 / 弓的两条剪辑），
+   * 观感参数全在它们里面 —— 只能整团搬，不能只搬入口壳。
+   *
+   * 私有状态走 `CombatStageState`（跨步位移 / 基准快照 / 弓过渡）；`swingS` 与
+   * `handS` 借用引用，因为 `2.85 shoulder`、腕部、副手 IK 都在写它们。
+   */
+  const combatStageS = createCombatStageState();
+  const combatStage = createCombatStage({
+    bones: { shL, shR, elL, elR, hipRj, hipLj, kneeRj, kneeLj },
+    pelvis: { acc: pelvisAccum },
+    pose: { framePose, torsoPose },
+    state: combatStageS,
+    shared: { swingS, combatS, weaponS, gaitAsmS, handS, weaponProps },
+    cfg: { animCfg, swingCfg, pelvisScale, traitsOfWeapon, mountProfile },
+    io: { enqueueMarks, sweepCombat: markSweeps.combat, mark },
+  });
+
+  /**
+   * `2.6 / 2.7 / 2.8 / 2.82 / 2.88`（v0.9.344 搬到 `rig/overlay-stage.ts`）。
+   *
+   * 这五层是 v0.9.323 从 `stepUpperOverlays` 拆出来的，拆的依据是「能单独关权重」，
+   * 不是分文件 —— 所以搬的时候照族搬。它们是「不需要骨架几何装配的纯姿态叠加」：
+   * 只写关节旋转与骨盆累加器，没有任何自持状态。
+   *
+   * `2.85 shoulder` / `2.9 stretch` **不在这里**：它们各自要动骨架几何
+   * （锁骨 `position.x`、四肢骨长与 mesh 缩放），是另一层次的事。
+   */
+  const overlayStage = createOverlayStage({
+    bones: { hipR: hipRj, hipL: hipLj, kneeR: kneeRj, kneeL: kneeLj, shoulderR: shR, shoulderL: shL, hips: hipsJ, legs: { R: legR, L: legL } },
+    pose: { torso: torsoPose },
+    pelvis: { acc: pelvisAccum, scale: pelvisScale },
+    cfg: { anim: animCfg, balance: balanceCfg, stretch: stretchCfg, swing: swingCfg },
+    st: { motion, combatS, gaitAsmS, balanceS, sink: sinkL, swingS, overlay: overlayS },
+    tools: {
+      applyStretch: sk.applyStretch,
+      applyShoulder: sk.applyShoulder,
+      traitsOfWeapon,
+      swingCurve: combatStage.swingCurve,
+    },
+    mark,
+  });
+
+  /**
+   * `1.1` · 持械站姿（躯干朝向偏移 + 侧倾）+ 战斗姿态权重推进。
+   *
+   * v0.9.324：从 `stepUpperOverlays` 拆成独立层。编号 1.1 却排在 1.2~1.7 之后执行 ——
+   * 这是历史编号（它原本是「上半身叠加」的第一段），顺序以 `layers` 的 `order` 为准。
+   */
+  function stepStanceLayer(f: FrameBoard): void {
+    const { combat, dt } = f;
+    // 2) 战斗姿态覆盖（只在攻击 / 蓄力 / 停顿期间生效）
+    //    v9s.29：进出战斗各有一段交叉淡入淡出 —— 先记下「不打这一击时的待机姿态」，
+    //    写完战斗姿态后按权重混合，待机 ↔ 起手 / 收招不再单帧换姿势。
+    // v0.9.325：远程武器的「蓄力」也算战斗激活。原来的写法是 `weapon === 'bow'`，
+    // 与 2.2 段已经在用的 `archetype === 'ranged'` 是同一件事的两种写法 —— 保留 id
+    // 的那两处只说明它们漏改了。现在统一读档案，加第二把弓不用再找一遍。
+    const combatActive = combat.phase !== 'idle'
+      || (combat.charging && traitsOfWeapon(combat.weapon).archetype === 'ranged');
+    // v9s.55：战斗姿态进出改成「跟阶段等长」的交叉淡入淡出（`combat` 族，见 `anim/combat.ts`）。
+    stepCombatFade(combatS, combat, combatActive, swingCfg, dt);
+    // v9s.32 / v9s.73：躯干朝向的持械偏移。
+    //
+    // v9s.73 起**不再随攻击权重让位**：它是「基础姿势」的一部分，攻击层只是往
+    // 上面叠增量（`delta = 攻击 ⊗ 站姿⁻¹`）。让位的话基准就落不到 base 里，
+    // w=1 时会少掉整个站姿扭转（剑盾 0.12 rad ≈ 7°）。
+    if (weaponS.stanceCfgNow) {
+      addTorso(torsoPose,
+        (weaponS.stanceCfgNow.torsoPitch ?? 0) * weaponS.stanceEffW,
+        (weaponS.stanceCfgNow.torsoYaw ?? 0) * weaponS.stanceEffW,
+        0, 'stance');
+      // v9s.86：侧倾（大剑端在身侧时重心压向持剑侧）。只歪上半身 ——
+      // 骨盆与下盘仍归步态 / 斜跨站姿，走路时不会连裙摆一起歪。
+      //
+      // **必须随攻击权重让位**：剑身仰角是靠 `chain = torsoPitch + 臂链` 反解的，
+      // 补偿链里没有「绕前后轴的侧倾」。留着侧倾去举顶，17° 的歪会让剑的世界仰角
+      // 从 92.8° 掉到 71°（实测，v9s30 直接红）。所以侧倾只在非攻击帧存在。
+      addTorso(torsoPose, 0, 0,
+        (weaponS.stanceCfgNow.torsoRoll ?? 0) * weaponS.stanceEffW
+        * (1 - clamp(combatS.combatPoseW, 0, 1)), 'stance');
     }
-    return { pitch: push * 5, roll: clamp(side, -1, 1) * 8 };
+    mark('1.1 stance');
   }
+
+  /**
+   * `2.05` · 法杖引导姿态：不进近战状态机，在基础步态之上单独叠加（v7c #12）。
+   *
+   * 算式已经搬进 `anim/combat.ts` 的 `writeChannelPose` —— 它只写 `AnimPose`
+   * （四个关节 + 躯干偏航），**没有任何骨骼句柄**，是第一个真正出闭包的「写关节」层。
+   * 留在这里的只有法球的脉动缩放（模型资产，不是姿态）。
+   */
+  function stepChannelLayer(f: FrameBoard): void {
+    const { c, channeling } = f;
+    // 不引导时也要 `mark()`：诊断表的「层顺序」是**无条件**的，早退会少一层
+    // （v9s.156 正是靠这条发现 `3.1 armDrop` 等四层没有 mark 的）。
+    if (channeling) {
+      // v0.9.337：引导姿态搬进剪辑（`staff.channel`）。原来这里是 `writeChannelPose`
+      // 的五个魔数，现在是一条单帧剪辑 + 同一条采样路径 —— 换握法 / 加起手过渡
+      // 都只改 JSON，不用碰这段代码，也不用再为「法杖要不要吃 weaponScale」吵一次。
+      //
+      // 法球脉动仍留在这里：它不是姿态也不是材质，而是按 `gaitPhase` 连续变化的
+      // 道具形变（`WeaponProps` 句柄，与刀光 / 弓弦同一类）。
+      const clip = swingCfg.channelClip ? swingCfg.clips?.[swingCfg.channelClip] : undefined;
+      if (clip) {
+        writeClipArms(framePose, samplePoseClip(clip, 0), clip, {
+          mainSide: 'R', amplitude: 1,
+        });
+      }
+      weaponProps.setOrbScale(1.25 + 0.12 * Math.sin(c.gaitPhase * 2));
+    }
+    mark('2.05 channel');
+  }
+
+  /**
+   * `2.06` · 派生招姿态（举盾前撞等）：与 `combat.phase` 正交，按 `link.progress` 独立驱动。
+   *
+   * 末尾顺手取 `torsoPitchForBlade` —— 原注释要求它「在姿态层刚写完、惯性 / 受击还没叠」
+   * 时取，所以取的位置必须紧跟这一层；放在这里而不是另开一层，是因为中间没有别的写者。
+   */
+  function stepLinkLayer(f: FrameBoard): void {
+    const { combat, link } = f;
+    // 2.06) v9a 派生招姿态（举盾前撞）：与 combat.phase 正交，按 link.progress 独立驱动
+    applyLinkPose(link, combat);
+    // 2.1) v9s.89：移动不再拖地。
+    //      拖地是 v7b「单手拎剑」的配套动作：剑身额外俯放最多 66°、剑尖贴地。
+    //      本轮移动改成双手端着走之后，这一压会把剑从「竖在身侧」横成「横在脸前」
+    //      （实测 walk 帧：刃从右肩横过胸口，遮掉半张脸），两者语义冲突。
+    //      要恢复单手拖地，在 `baseE` 上按速度加回一个俯放角即可（`patch-audit` C5）。
+    // 记下「姿态层刚写完、惯性 / 受击还没叠」的躯干俯仰：
+    // 剑身仰角要抵消的是它，而不是把后续的受击后仰也一起抵消掉。
+    f.torsoPitchForBlade = torsoPose.x;
+    mark('2.06 link');
+  }
+
+  /**
+   * **已删除** · `2.2 bow` 弓 / 箭「向前 90°」补偿（v0.9.335）。
+   *
+   * 旧实现是两行 `rotation.x = -(jointEuler(shR).x + jointEuler(elR).x)`，
+   * 读语义值绕开「骨骼还没落盘」。它现在由 `6.6 socket`（帧尾的挂点约束）接管：
+   * 同样的意图，但不再猜补偿量，而是反解「手的世界朝向 → 躯干目标朝向」。
+   *
+   * 为什么整层删掉而不是原地改写：那一层 `stage: 'driver'` 却借前一层边界存在，
+   * 自身 `mark` 为 0 —— 它对 `setLayerWeight` 完全无效，本来就不是这张表里的层。
+   * 朝向约束属于「挂点姿态」，和 `3.55 blade` 是一件事的两面，不该占一个层槽。
+   */
+
+  /**
+   * `2.5` · 受击分层覆盖（v8f，`reaction` 族）。
+   *
+   * `combatSpin` 在写受击**之前**取：头部补偿只抵消「主动旋身」，
+   * 受击带来的肩部扭转应让头跟着一起偏，不该被 headPivot 反向抵消。
+   */
+  function stepHurtLayer(f: FrameBoard): void {
+    const { hurt, c } = f;
+    // 2.5) 受击分层覆盖（v8f）。先记下攻击旋身角：头部补偿只抵消「主动旋身」，
+    //      受击带来的肩部扭转应让头跟着一起偏，不该被 headPivot 反向抵消。
+    f.combatSpin = torsoPose.y;
+    applyHurt(hurt, c.bodyYaw);
+    mark('2.5 hurt');
+  }
+  // ==========================================================================
+  // [8.5/9] 三层接缝 —— 层声明表 / 骨架驱动唯一出口 / 次级动画（ADR-012 阶段 0 → ADR-013 阶段 1）
+  //         层：`base`（复位，override，order 0）+ 十四层（order 100~1000）：
+  //             `1.0 lower` → `1.1 stance` → `2.0 combat` → `2.05 channel` → `2.06 link`
+  //             → `2.5 hurt` → `2.6~2.9` 六层增量 → `3.0 spine`（落盘 + IK + 挂点）。
+  //         驱动层：主姿态落盘 → 次级（胡子）读世界矩阵 → 再落一次，对外只一次调用。
+  //         验收标准仍是**行为零漂移**（422 帧骨架树 + 212 帧胡子角度逐位一致）。
+  // ==========================================================================
+
+  /** 本帧共享的只读输入：`update()` 的入参 + 三个时间步长。 */
+  function makeGlobals(
+    c: CharacterState, combat: CombatState, hurt: HurtState, frameDt: number,
+    channeling: boolean, coreTime: number | undefined,
+    link: LinkState | undefined, turn: TurnInPlaceState | undefined,
+    poseOnly = false,
+  ): AnimGlobals {
+    // v9s.45：**游戏时间**步长。慢放 / 暂停 / 单步都走 Core 的 world.time，
+    // 与 frameDt 的关系是 gameDt = frameDt × timeScale（常速下两者逐位相同）。
+    // 只有转身闸门需要它：判定「身体在不在自己转」必须与时间缩放无关，
+    // 否则 0.25× 慢放会把角速度除以 4，闸门半开 → 下盘在转身中途被放行。
+    const gameDt = coreTime === undefined || prevCoreTime < 0
+      ? frameDt
+      : clamp(coreTime - prevCoreTime, 0, 0.1);
+    if (coreTime !== undefined) prevCoreTime = coreTime;
+    // dt 的钳位本来在 `stepInertiaLean` 里 —— 那个函数搬空之后只剩这一行，
+    // 于是整个删掉，钳位提到「造本帧输入」这一步。谁需要谁重算一遍，
+    // 迟早有一处少写下限，慢帧时行为就不一样了。
+    // 世界速度 / 朝向在这里算**一次**：动画层要投影到局部，驱动层的次级解算
+    // 也要同一份。以前三处各拿 `c.velocity` 再转一遍，其中一处忘了回绕 yaw。
+    return {
+      c, combat, hurt, frameDt,
+      dt: Math.max(1 / 240, Math.min(frameDt, 0.1)),
+      gameDt, coreTime, channeling, link, turn, poseOnly,
+      worldVel: { x: c.velocity?.x ?? 0, z: c.velocity?.z ?? 0 },
+      bodyYaw: c.bodyYaw ?? 0,
+    };
+  }
+
+  /**
+   * 基础层（`base`）—— 全栈唯一的起点：把骨架摆回静止形态。
+   *
+   * 它从过渡层里**拆出来**，不是为了好看：在此之前「整栈权重」没有意义
+   * （权重 0 会停在上次的结果上）。拆出来之后把过渡层全部设 0 就等于「只剩站姿」，
+   * 这才是 ADR-013 §4.3 说的「关闭 = 权重降 0」。
+   *
+   * 它是 `override`：无视下层直接落值 —— 每帧都必须从同一个起点开始，
+   * 否则 `+=` 的层会逐帧累积（`rig-base.ts` 记了四次历史 bug）。
+   */
+  function runBase(): void {
+    // v9s.156：每帧复位改成**查表**（`rig-base.ts` 的 `BASE_POSE`）。
+    // 以前这里是十几行手写赋值，清单与 `anim-layers` 的 `1.0 reset` 声明、
+    // 文档里的矩阵表各有一份，漏一处就是「逐帧累积」—— 四次历史 bug 都是这个形状。
+    // 现在基准只有一张表，`1.0 reset` 的声明由它生成，漏通道会红测试。
+    // 骨盆高度 = 腿长（不是 0）：脚底贴地靠它。
+    restPose.apply(legLen);
+    // 躯干总角（容器）是纯数值、不在关节上，`BASE_POSE` 管不到它，单独复位。
+    // 漏这一句的后果与 `rig-base.ts` 里那四次事故同形：逐帧累加，越站越歪。
+    // 整份姿态复位：躯干归零，15 个关节槽回恒等。
+    // 不逐格手写 —— 将来接上四肢时，漏复位一格就是「越站越歪」那类事故的重播。
+    resetPose(framePose);
+    // 头朝向的两个来源不在关节里（关节只有合成结果），`resetPose` 清不到它们。
+    spineS.headYaw = 0;
+    spineS.headPitch = 0;
+    // 髋的膝偏转 y 是 IK 的**跨帧残值**（见 `hipResidualY`）：`resetPose` 把它清零之后
+    // 要还回上一帧 IK 写下的值，否则本帧 IK 取锚点用的是 0 —— 转身帧差 1e-3 rad 并逐帧放大。
+    putHipResidualY();
+    // 位置通道的策略累加器（下盘补偿）与落盘游标 —— 与 `hipsP` 分开清：
+    // `hipsP` 归 `resetPose`，这里只管驱动层自己那份。
+    resetPelvisAccum(pelvisAccum);
+    sinkL.reset();
+    // 下面两个不在关节上，是纯状态量，仍在这里清。
+    swingS.lastRootTurn = 0;
+    // v9s.129：派生招剪辑权重每帧复位，只有 applyLinkPose 会置 1
+    linkS.linkBladeW = 0;
+    linkS.linkDbgKind = '';
+    // v9s.74：归零也算一层 —— 它与所有 override 层天然同通道，但语义不同，
+    // 不参与冲突判定（`ChannelKind` 里的 `reset`）。
+    mark('1.0 reset');
+  }
+
+
+
+  /**
+   * 动画层声明表 —— **唯一执行顺序来源**。
+   *
+   * 阶段 0 只有一项（旧的一整段），阶段 1 起会长成十几项：每项一个文件、一个职责。
+   * `needs` 以前不存在 ——「受击必须写在攻击之后」这种约束只活在调用语句的先后里。
+   */
+  /**
+   * v0.9.370 · 调试：只留「朝向 / 倾斜」。
+   *
+   * 打开后步态驱动清零、动作层权重 0，骨架只剩：跨步站姿 + 下盘偏航（含底盘落后）+
+   * 胸随下盘 + 头朝 Core 的 `headYaw` + lean（速度 / 加速度对骨盆的影响）。
+   * 用途是肉眼确认这**几个量本身**连续、无跳帧 —— 平时它们被摆臂、挥砍、收步盖住。
+   */
+  let poseOnly = false;
+  /** 进开关前各层权重（关掉时按原值恢复，见 `setPoseOnly`） */
+  const poseOnlyPrev = new Map<string, number>();
+  /** 打开「只有朝向」时要静音的动作层（`2.6 lean` / `1.1 stance` / `3.0 spine` 保留） */
+  const POSE_ONLY_MUTED = [
+    '2.0 combat', '2.05 channel', '2.06 link', '2.5 hurt',
+    '2.7 land', '2.8 step', '2.82 heel-toe', '2.85 shoulder', '2.88 balance', '2.9 stretch',
+  ] as const;
+
+  const layers = createLayerStack([
+    { id: 'base', order: 0, needs: [], mode: 'override', stage: 'driver', apply: runBase },
+    // 1.x ~ 2.5：下盘 / 步态 / 停步 / 站姿 / 战斗姿态 / 引导 / 派生招 / 受击。
+    { id: '1.0 lower', order: 100, needs: ['base'], mode: 'additive', stage: 'anim', kind: 'locomotion', apply: runLower },
+    // 1.1 ~ 2.5：从 `stepUpperOverlays` 里拆出来的六层。**顺序即原语句顺序**，
+    // 现在由 `order` 保证。层 id 前缀是原本的段号（`1.1` 排在 `1.7` 之后执行是历史编号）。
+    { id: '1.1 stance', order: 110, needs: ['1.0 lower'], mode: 'additive', stage: 'anim', kind: 'locomotion', apply: () => stepStanceLayer(frame) },
+    { id: '2.0 combat', order: 120, needs: ['1.1 stance'], mode: 'additive', stage: 'anim', kind: 'action', apply: () => combatStage.stepCombatLayer(frame) },
+    { id: '2.05 channel', order: 130, needs: ['2.0 combat'], mode: 'additive', stage: 'anim', kind: 'action', apply: () => stepChannelLayer(frame) },
+    { id: '2.06 link', order: 140, needs: ['2.05 channel'], mode: 'additive', stage: 'anim', kind: 'action', apply: () => stepLinkLayer(frame) },
+    // v0.9.335：`2.2 bow` 已撤销 —— 弓的朝向由 `6.6 socket` 的挂点约束接管，
+    // 那一层本来就没有自己的边界（`mark` 为 0），`setLayerWeight` 对它无效。
+    { id: '2.5 hurt', order: 160, needs: ['2.06 link'], mode: 'additive', stage: 'anim', kind: 'overlay', apply: () => stepHurtLayer(frame) },
+    // 2.6 ~ 2.9：v0.9.323 拆出来的增量层。每层可单独关权重做 A/B：
+    // `setLayerWeight('2.7 land', 0)` 就是「关掉落地缓冲」。
+    { id: '2.6 lean', order: 200, needs: ['2.5 hurt'], mode: 'additive', stage: 'anim', kind: 'overlay', apply: () => overlayStage.stepLean(frame) },
+    { id: '2.7 land', order: 210, needs: ['2.6 lean'], mode: 'additive', stage: 'anim', kind: 'overlay', apply: () => overlayStage.stepLand(frame) },
+    { id: '2.8 step', order: 220, needs: ['2.7 land'], mode: 'additive', stage: 'anim', kind: 'action', apply: () => overlayStage.stepStride(frame) },
+    { id: '2.82 heel-toe', order: 230, needs: ['2.8 step'], mode: 'additive', stage: 'driver', apply: () => overlayStage.stepHeelToe(frame) },
+    { id: '2.85 shoulder', order: 240, needs: ['2.82 heel-toe'], mode: 'additive', stage: 'driver', apply: () => overlayStage.stepShoulder(frame) },
+    { id: '2.88 balance', order: 250, needs: ['2.85 shoulder'], mode: 'additive', stage: 'driver', apply: () => overlayStage.stepBalance(frame) },
+    { id: '2.9 stretch', order: 260, needs: ['2.88 balance'], mode: 'additive', stage: 'driver', apply: () => overlayStage.stepStretch(frame) },
+    // 3.x：脊柱 / 握持 / 足 IK / 手的地面约束 —— 在 `2.x` 全部叠完之后。
+    { id: '3.0 spine', order: 1000, needs: ['2.9 stretch'], mode: 'additive', stage: 'driver', apply: runSpine },
+  // 混合发生在**语义姿态**上，不是骨骼上（见 `anim/pose-blender.ts` 文件头：
+  // 骨骼方案会被 `mark → commitPose → applyPose` 的覆盖写冲掉，权重静默变二值）。
+  // `commitPose` 作刷新回调 —— 混合发生在 `mark` 之后，这一帧不会再有自然提交。
+  ], createPoseBlender(framePose, commitPose));
+
+  /**
+   * 次级动画（ADR-013 §5）：主姿态落盘之后跑，读世界矩阵。
+   *
+   * 现在只有胡子。它原来在过渡层（`1.0 lower` 的前身）的 5.5) 段里 —— 动画层为了算一根
+   * 附属骨骼，先 `pose.commit()` 再 `worldToLocal()`，已经在依赖「骨骼长什么样」。
+   * 搬到驱动层之后这个依赖是正向的：主姿态先落地，次级再读。
+   */
+  const secondary = createSecondaryRack(
+    beardState && beardPivots.length === 3
+      ? [createBeardSolver({
+        pivots: beardPivots, head: headPivot, hands: [armR.hand, armL.hand], state: beardState,
+      })]
+      : [],
+  );
+
+  /** 骨架驱动层：主姿态落盘 + 次级动画；阶段 2 起它接管脊柱分账 / 手臂链 / IK。 */
+  const driver = createRigDriver(pose, secondary);
+
+  // [9/9] 对外 API —— update（帧流水线入口）+ 调试读数 + dispose
+  //       读数只读闭包状态、不改它；新增读数加在这里，别插进 update 中间。
+  // ==========================================================================
 
   return {
     group: root,
+    skin: bodySkin,
+    setLayerWeight(id: string, w: number): void {
+      layers.setWeight(id, w);
+    },
+    layerWeights(): Record<string, number> {
+      const out: Record<string, number> = {};
+      for (const id of layers.ids) out[id] = layers.weight(id);
+      return out;
+    },
+    /**
+     * v0.9.332 · 层分类读数：`{ id: { stage, kind } }`。
+     *
+     * 只读元数据，不参与执行。给验证 / 文档 / 调试面板用 —— 有了它，
+     * 「给驱动层拖权重」这件事就能在 UI 上被拦住（驱动层没有 0..1 的语义）。
+     */
+    layerStages(): Record<string, { stage: LayerStage; kind?: LayerKind }> {
+      const out: Record<string, { stage: LayerStage; kind?: LayerKind }> = {};
+      for (const id of layers.ids) out[id] = { stage: layers.stages[id], kind: layers.kinds[id] };
+      return out;
+    },
+    /**
+     * v0.9.335 · 挂点约束读数。
+     *
+     * `rule` 是当前武器解析出来的规则（`free` / `lock-torso-pitch`），`w` 是
+     * 本帧有没有真的接管（收纳中 / 躯干退化时为 0），`devDeg` 是解完之后世界朝向
+     * 与目标的夹角 —— 理论恒 0，验收就是看它。
+     */
+    socketDebug(): { rule: string; w: number; devDeg: number; target: boolean } {
+      return { rule: socketS.rule, w: socketS.w, devDeg: socketS.devDeg, target: socketS.target };
+    },
+    takeClipMarks(): FiredMark[] {
+      if (markQueue.length === 0) return [];
+      // 换一个数组而不是原地 `splice` 后交出引用：消费方可以留着慢慢处理
+      const out = markQueue.slice();
+      markQueue.length = 0;
+      return out;
+    },
+    clipMarkDebug() {
+      return {
+        combat: markSweeps.combat.debug(),
+        link: markSweeps.link.debug(),
+        overflow: markOverflow,
+      };
+    },
     update(
       c: CharacterState, combat: CombatState, hurt: HurtState, frameDt: number,
       channeling = false, coreTime?: number, link?: LinkState,
       turn?: TurnInPlaceState,
     ): void {
-      setWeapon(combat.weapon);
-      probe?.beginFrame();
-      // v9s.45：**游戏时间**步长。慢放 / 暂停 / 单步都走 Core 的 world.time，
-      // 与 frameDt 的关系是 gameDt = frameDt × timeScale（常速下两者逐位相同）。
-      // 只有转身闸门需要它：判定「身体在不在自己转」必须与时间缩放无关，
-      // 否则 0.25× 慢放会把角速度除以 4，闸门半开 → 下盘在转身中途被放行。
-      const gameDt = coreTime === undefined || prevCoreTime < 0
-        ? frameDt
-        : clamp(coreTime - prevCoreTime, 0, 0.1);
-      if (coreTime !== undefined) prevCoreTime = coreTime;
-      // v9s.26：整体转体每帧归零，只有 writeSwingPose 会写它。
-      // 不能靠 idle 分支单独清 —— 换武器 / 受击 / 引导等早退分支都会跳过挥击层，
-      // 残留的 root.rotation.y 会让角色「斜着站」。
-      root.rotation.y = 0;
-      lastRootTurn = 0;
-      upper.rotation.x = 0;
-      upper.rotation.y = 0;
-      upper.rotation.z = 0;
-      // 每帧把骨盆复位到髋部基准：applyStep / applyHurt / 落地缓冲 / 挥击跨步
-      // 都用 += / -= 叠加，若不归零会逐帧累积，导致攻击时上半身飞出去（v7a 回归 bug）。
-      // v8f 骨架重构后，跨步 / 下沉 / 后坐 / 重心全部落在共享骨盆上，一次归零即可
-      // 保证上下半身同步，不再需要分别对两个并列组手动对齐。
-      pelvis.position.x = 0;
-      pelvis.position.y = legLen;
-      pelvis.position.z = 0;
-      pelvis.rotation.z = 0;
-      // v8g：盆骨前后倾角由惯性层写入，每帧先归零，否则会逐帧累积
-      pelvis.rotation.x = 0;
-      // upper / lower 相对骨盆的局部偏移每帧归零，之后由受击分层 / 落地 / 跨步重新写入
-      upper.position.x = 0;
-      upper.position.y = 0;
-      upper.position.z = 0;
-      // v9s.33：胸段同样每帧复位（splitSpine 用 += 写会逐帧累积）
-      chest.rotation.set(0, 0, 0);
-      lower.position.x = 0;
-      lower.position.y = 0;
-      lower.position.z = 0;
-      lower.rotation.z = 0;
-      // v9s.74：归零也算一层 —— 它与所有 override 层天然同通道，但语义不同，
-      // 不参与冲突判定（`ChannelKind` 里的 `reset`）。
-      mark('1.0 reset');
-
-      // ---- 移动惯性倾斜（纯表现，帧率无关）----
-      // 身体前方单位向量 = (sin(bodyYaw), cos(bodyYaw))；加速度投影 >0 为加速、<0 为刹车。
-      const dt = Math.max(1 / 240, Math.min(frameDt, 0.1));
-
-      // ---- v9s.32 持械待机姿态：按武器取基准偏移，换武器时淡入 ----
-      // 只改「非攻击」基准（步态摆臂 + 躯干朝向）；攻击时 applyCombatPose 会整体
-      // 覆盖手臂 / 躯干，交叉淡出仍以这里写好的姿态为起点，所以起手不再从
-      // 「统一徒手站姿」开始，而是从「这把武器的持械站姿」开始。
-      stanceCfgNow = animCfg.stance?.[combat.weapon] ?? null;
-      if (stanceWeapon !== combat.weapon) {
-        stanceWeapon = combat.weapon;
-        stanceWeight = stanceCfgNow ? 0 : 1;
+      // 影子相位推进：只读位置差与步幅，不参与本帧任何姿态（见 `gaitPhaseShadowS`）。
+      // 放在 `makeGlobals` 之前，与层顺序无关；0 步帧 `frameDt=0`、位移也为 0，相位不动。
+      lastCorePhase = c.gaitPhase;
+      // 本帧只读输入只造一次（纯函数，不抛），驱动层也要用它跑次级
+      const g = makeGlobals(c, combat, hurt, frameDt, channeling, coreTime, link, turn, poseOnly);
+      // v9s.155：整帧包一层 try —— 只在 `solo` 命中时才会抛 `SOLO_STOP`（跳过后面的层）。
+      // 正常路径没有异常，try 块本身零成本。
+      try {
+        // 帧开始的两件事，它们不改姿态，所以不是层：
+        // 「这一帧按哪把武器算」与「探针从哪一帧开始记」。
+        setWeapon(combat.weapon);
+        probe?.beginFrame();
+        // 按声明表跑层（ADR-013 §4）：base → 十四层（order 100~1000）。
+        layers.run(g);
+        // v9s.74：帧尾审计（探针关闭时 `probe` 为 null，这一步不存在）。
+        probe?.endFrame(ANIM_LAYERS);
+      } catch (e) {
+        // 只吞自己的信号；真异常继续抛，不能让调试设施掩盖 bug
+        if (e !== SOLO_STOP) throw e;
       }
-      const stanceDur = Math.max(0.01, stanceCfgNow?.blend ?? 0.22);
-      stanceWeight = Math.min(1, stanceWeight + dt / stanceDur);
-      const stanceK = stanceCfgNow ? stanceWeight : 0;
-      stancePitch = ((stanceCfgNow?.bladePitchDeg ?? 0) * Math.PI) / 180 * stanceK;
-      stancePitchOff = ((stanceCfgNow?.bladePitchOffDeg ?? 0) * Math.PI) / 180 * stanceK;
-
-      // ---- v8c 时间源：优先取 Core 的 world.time ----
-      // 暂停 / 时间缩放 / 单步推进时，落地缓冲与逻辑同步；不传时（单测）按 frameDt 累加。
-      const now = coreTime === undefined ? (localTime += frameDt) : coreTime;
-      lastNow = now;
-      const landCfg = animCfg.landing;
-
-      // ---- v8c 跳跃 / 落地蓄力缓冲：只检测 grounded 边沿，不改任何 Core 状态 ----
-      // 落地那一帧 Core 已把 velocity.y 置 0，故冲击强度取上一帧记录的 prevVy。
-      if (!landCfg.enabled) {
-        pulseKind = 'none';
-        pulseStrength = 0;
-      } else if (prevGrounded && !c.grounded) {
-        // 起跳瞬间的预备下蹲（「蓄力」），强度可热调到 0 只保留落地缓冲
-        pulseKind = 'jump';
-        pulseStart = now;
-        pulseDuration = landCfg.anticipationDuration;
-        pulseStrength = Math.max(0, landCfg.jumpAnticipation);
-        pulseCompress = 0.32;
-      } else if (!prevGrounded && c.grounded) {
-        pulseKind = 'land';
-        pulseStart = now;
-        pulseDuration = landCfg.duration;
-        pulseStrength = landingImpactScale(prevVy, landCfg);
-        pulseCompress = landCfg.compressRatio;
-        lastImpactVy = prevVy;
-      }
-      // 复位会把 world.time 归零：时间倒退时作废当前脉冲，避免负进度
-      if (now < pulseStart) {
-        pulseKind = 'none';
-        pulseStrength = 0;
-      }
-      prevGrounded = c.grounded;
-      prevVy = c.velocity.y;
-      const landPulse = pulseValue(now, pulseStart, pulseDuration, pulseStrength, pulseCompress);
-
-      // ---- v8c/v8d 攻击下半身权重过滤 ----
-      // charging（弓蓄力）时 combat.phase 必为 idle（combat.ts 只在 idle 起蓄力），
-      // 法杖引导也不进近战状态机 —— 两者都保持「可移动」的真实步态，不受攻击分层影响。
-      const attacking = combat.phase !== 'idle';
-      /** v9s：Core 的原地转身状态机是否正在驱动一次转身（静止盯视目标绕到背后） */
-      const turnActive = turn?.phase === 'active';
-      attackBlend = attackBlendStep(attackBlend, attacking, dt, animCfg.attack.blendRate);
-      const weights = poseWeights(
-        attackBlend, animCfg.attack.gaitWeight, animCfg.attack.lowerBodyWeight,
-      );
-      attackLegWeight = weights.attackLegWeight;
-      lastGaitScale = weights.gaitScale;
-
-      const fx = Math.sin(c.bodyYaw);
-      const fz = Math.cos(c.bodyYaw);
-      const rawAx = (c.velocity.x - prevVx) / dt;
-      const rawAz = (c.velocity.z - prevVz) / dt;
-      // 限幅：复位 / 传送 / 受击击退带来的速度突变不应造成抽搐
-      const ax = clamp(rawAx, -60, 60);
-      const az = clamp(rawAz, -60, 60);
-      const along = ax * fx + az * fz;
-      const turnRate = wrapAngle(c.bodyYaw - prevBodyYaw) / dt;
-      /** v9s.45：同一段转角按**游戏时间**再算一次 —— 只给转身闸门用。
-       *  常速下 gameDt ≡ frameDt，两者逐位相同；慢放时闸门才不会半开。 */
-      const turnRateGame = gameDt > 1e-6
-        ? wrapAngle(c.bodyYaw - prevBodyYaw) / gameDt
-        : 0;
-      const leanSpeed = Math.hypot(c.velocity.x, c.velocity.z);
-      const maxF = (leanCfg.maxForwardDeg * Math.PI) / 180;
-      const maxS = (leanCfg.maxSideDeg * Math.PI) / 180;
-      // 加速前倾（+），刹车后仰（-）；绕圈时向转弯内侧压（turnRate×speed 决定强度）
-      const targetF = clamp(along * leanCfg.accelGain, -maxF, maxF);
-      const targetS = clamp(-turnRate * leanSpeed * leanCfg.turnGain, -maxS, maxS);
-      const k = 1 - Math.exp(-leanCfg.smoothing * dt);
-      leanForward += (targetF - leanForward) * k;
-      leanSide += (targetS - leanSide) * k;
-      prevVx = c.velocity.x;
-      prevVz = c.velocity.z;
-      prevBodyYaw = c.bodyYaw;
-
-      // ---- 下盘偏航（v8b）：连续、限幅、指数平滑，绝不 angle-wrap ----
-      // 旧版 whole-lower 转向用 wrapAngle(moveYaw - bodyYaw)：这个角度差在 ±π 处
-      // 从 +π 翻到 -π，引导飞弹（身体朝瞄准方向、移动方向任意，尤其后退 / 瞄准与移动
-      // 反向）时下盘会瞬间翻转约 2×幅度，观感就是「跨朝向跳变」。
-      // 改用「速度在身体局部的侧向占比」驱动：latRatio ∈[-1,1] 连续，前进/后退≈0
-      // （倒着走下盘不翻转）、纯侧移±1；再乘 legYawScale 限幅到 hipYawMaxDeg，
-      // 最后指数平滑。全链路没有 atan2 / wrapAngle，任何朝向都不可能跳变。
-      const speed = Math.hypot(c.velocity.x, c.velocity.z);
-      // v9q：击退冲量由 Core 直接加到 position、不进 velocity（movement.ts 第 4 步），
-      // 所以只看 velocity 的步态会「身体被推走、腿却不动」= 整体平移滑步。按配置比例
-      // 把击退速度并入**步态驱动**，让下盘沿击退方向迈出后撤步；hipYaw / 惯性倾斜 /
-      // 停步门控仍只用原 velocity，击退不会误触发侧移偏转或收相。纯表现层，不进快照。
-      const knockScale = clamp(gaitCfg.knockGaitScale ?? 0, 0, 1);
-      const knockX = hurt.knockX * knockScale;
-      const knockZ = hurt.knockZ * knockScale;
-      // 拉 0 时连「击退期间不收相」也一并关掉，精确回到旧行为
-      const knockActive = knockScale > 0 && Math.hypot(hurt.knockX, hurt.knockZ) > 1e-3;
-      const gaitVX = c.velocity.x + knockX;
-      const gaitVZ = c.velocity.z + knockZ;
-      const gaitSpeed = Math.hypot(gaitVX, gaitVZ);
-      lastGaitSpeed = gaitSpeed;
-      const bRightX = Math.cos(c.bodyYaw);
-      const bRightZ = -Math.sin(c.bodyYaw);
-      const bodyLocalRight = c.velocity.x * bRightX + c.velocity.z * bRightZ;
-      const latRatio = speed > EPS ? clamp(bodyLocalRight / speed, -1, 1) : 0;
-      // v9s.14：侧后方走后退步时，下盘不是回正、而是朝**移动方向的反侧**转
-      // （h = θ − 180°）—— 腿在后退摆，脚往移动方向蹬、膝盖朝反侧，下盘前后轴
-      // 才与真实位移平行，脚掌才能钉住地面。v9s.13 的「归零」让轴停在身体正前方，
-      // 与斜向移动差 45°，那部分横向位移没有脚补偿 = 滑步。
-      const bodyFwdRatio = speed > EPS
-        ? clamp((c.velocity.x * fx + c.velocity.z * fz) / speed, -1, 1)
-        : 1;
-      const backKeep = backStrafeKeep(
-        bodyFwdRatio, gaitCfg.backStrafeStartDeg, gaitCfg.backStrafeFullDeg,
-      );
-      // v9n：纯侧移（|latRatio|→1）时多带转一点下盘，把一部分侧移分量变成前后迈步，
-      // 避免两腿只有左右摆、看起来「双脚平行拖着走」。前进/后退 lat≈0 时增益为 0，完全不变。
-      // ---- v9s · 停步下盘偏差消化 ----
-      // 缩的是「偏转目标」而不是 hipYaw 本身：latRatio 是方向比值，减速时目标仍保持
-      // 停步前的偏转，若直接覆盖 hipYaw，下一帧就会被常规平滑拉回去，尾巴照样抽一下。
-      // 淡出用上一帧缓存的收相状态（门控在下方才算完），一帧延迟在指数平滑下无可见差。
-      if (stopYawPhase === 'settled' && lastGateResume
-          && lastSpeed > lastPrevSpeed * 1.02 + 1e-4) {
-        // 重新加速 = 玩家起步，交还常规平滑（低速巡航不走收相，不会误伤）
-        stopYawPhase = 'none';
-      }
-      let yawFade = 1;
-      if (stopYawPhase === 'blend') {
-        const prog = lastInStop ? lastStopT : stopYawDrain;
-        yawFade = stopYawFade(prog, gaitCfg.stopYawBlendMode, lastInStop);
-        if (!lastInStop) {
-          // 收相结束：afterStop 模式按独立计时继续消化（不依赖 turnInPlace 触发），
-          // inStop 模式已消化完，或收相被 resume 中止 → 直接归零并进入 settled。
-          stopYawDrain = Math.min(1, stopYawDrain + dt / Math.max(0.01, gaitCfg.stopYawAfterSec));
-          const done = stopYawDrain >= 1
-            || gaitCfg.stopYawBlendMode === 'inStop'
-            || lastGateResume;
-          if (done) {
-            stopYawPhase = 'settled';
-            yawFade = 0;
-          }
-        }
-      } else if (stopYawPhase === 'settled') {
-        // 已消化完：静止时精确归零；但用「速度 / 进入收相阈值」给偏转留回弹通道 ——
-        // 重新加速时自然恢复侧移偏转，不必依赖隐晦的「连续两帧增速」判据。
-        // 同时避免「进入下一次收相的第一帧」仍沿用 settled 的 0、下一帧又跳回 1 的抖动。
-        yawFade = clamp(speed / Math.max(EPS, gaitCfg.stopEnterRatio * moveSpeed), 0, 1);
-      }
-      lastStopYawFade = yawFade;
-      const strafeYaw = strafeHipYaw(
-        latRatio, ori.legYawScale, ori.hipYawMaxDeg, gaitCfg.strafeHipBoost,
-      );
-      // v9s.44：身体自己在转的时候（朝向切换），① 不让「后退族」把胯拧向移动方向的反侧，
-      // ② 目标推进限速 —— 两者合起来，转身只是一个干净的单向带转，不再「拧出去再拧回来」。
-      // 一个开关管住整套对策：拉到 0 = 精确回到旧行为（A/B 用）
-      const hipRate = (gaitCfg.hipYawTrackRateDeg ?? 0) * Math.PI / 180;
-      const hipBackRate = (gaitCfg.hipYawBackRateDeg ?? 0) * Math.PI / 180;
-      // v9s.45：闸门改成**一阶状态**（上升 0.06s / 下降 0.22s），并用游戏时间角速度判定。
-      // 旧的瞬时值会在转身尾部几帧里从 1 掉到 0，「半开」时目标一帧能蹿 18~24°。
-      /** 表现层「游戏时间」步长：常速下等于 frameDt，慢放时按时间缩放缩短。
-       *  所有跟手感有关的积分（闸门、目标限速、下盘平滑）都用它 —— 慢放才是纯放大，
-       *  不会把时间常数摊薄成「跟不上」。 */
-      const dtw = gameDt > 1e-6 ? gameDt : frameDt;
-      spinBlend = hipRate > 0
-        ? slewGate(spinBlend, turnSpinGate(turnRateGame), dtw)
-        : 0;
-      // v9s.45：前 / 后相位共用一个权重（目标与限速必须一致，否则互相打架）
-      const flip = hipFlipWeight(backKeep, spinBlend);
-      // v9s.45：`latRatio` / `bodyFwdRatio` 都是**方向比值**，速度趋零时方向全是噪声
-      // （贴着墙被夹住时 v 只剩 1e-5，方向能一夜之间翻 90°）。按速度大小淡出偏转目标：
-      // 正常走起来（>0.5 m/s）逐位不变，停下 / 被挡住时下盘回到正中，不再被噪声带着拧。
-      const hipSpeedFade = clamp(speed / 0.5, 0, 1);
-      const rawTargetHipYaw = backHipYawTarget(
-        bodyFwdRatio, latRatio, strafeYaw, flip,
-      ) * yawFade * hipSpeedFade;
-      // v9s.44/v9s.45：目标限速（度/秒 → rad/s）。短促的方向扫掠会被它削平：身体转身时
-      // 下盘不再「先朝一侧拧过去、再拧回来」；后退相位单独一档更慢的上限。
-      const targetHipYaw = slewHipTarget(
-        lastHipYawTarget, rawTargetHipYaw,
-        hipTrackRate(hipRate, hipBackRate, flip), dtw, spinBlend,
-      );
-      lastHipYawTarget = targetHipYaw;
-      // v9s.45：平滑也用游戏时间 —— 慢放时下盘的跟随速度与常速逐位一致，
-      // 否则 0.25× 会把 83ms 的时间常数摊成 330ms，看起来「跟不上、追得慢」。
-      hipYaw += (targetHipYaw - hipYaw) * (1 - Math.exp(-ori.hipYawSmoothing * dtw));
-
-      // ---- 程序化步态（v8 / v8b）----
-      // 关键：腿挂在 lower 下（lower.rotation.y = hipYaw），所以腿的局部坐标系朝向是
-      // bodyYaw + hipYaw，不是 bodyYaw。gait 必须用「下盘实际朝向」投影速度，否则
-      // 解算器认定的移动方向与腿坐标系差一个 hipYaw，非正前方时腿摆动方向被歪掉
-      // （用户反馈 #2）。统一到同一基准后，下盘转向与腿摆动是协同而非重复叠加：
-      // 下盘朝移动方向带转一点，腿再沿该局部方向迈步，世界方向始终等于真实速度方向。
-      const gaitYaw = c.bodyYaw + hipYaw;
-      lastGaitYaw = gaitYaw;
-      const fwdX = Math.sin(gaitYaw);
-      const fwdZ = Math.cos(gaitYaw);
-      const rightX = Math.cos(gaitYaw);
-      const rightZ = -Math.sin(gaitYaw);
-      // v8d 核心修复：攻击时把 gaitInput 的四个驱动量按 blend 平滑替换成「攻击跨步等效驱动」。
-      // Core 锁速 → real.speed = 0 → solveGait 首行直接返回 idle，且非 active 段因无位移
-      // gaitPhase 也冻结；不补足这一步，gaitWeight 拉到 1 也拿不到任何姿态（旧 bug 根因）。
-      const realDrive: GaitDrive = {
-        // v9q：步态看的是「velocity + 击退冲量」，被推开时下盘才会跟着迈步；
-        // 关掉 knockGaitScale 时精确回到旧 realDrive（只 velocity）。
-        speed: gaitSpeed,
-        phase: c.gaitPhase,
-        localForward: gaitVX * fwdX + gaitVZ * fwdZ,
-        localRight: gaitVX * rightX + gaitVZ * rightZ,
-        stride: c.stride,
-      };
-      // v9s.41：每段攻击 = 迈一步，腿要左右交替。
-      // 旧版只在「刚进入攻击」那一帧锁相位、连段沿用同一基准，于是每段都从同一姿态
-      // 摆出去再摆回来 —— 连段时第二刀与第一刀的腿完全重合（「没有换腿跨步」）。
-      // 现在：
-      //   · 每识别到一个新段（Core attackId 变了）就把步序 +1（决定哪条腿领先）；
-      //   · 起点相位接「上一帧实际输出的相位」→ 段间零跳变（哪怕在 recovery 中途取消）；
-      //   · 只有全新一次攻击、且玩家在移动时，才对真实 gaitPhase —— 否则接着上一刀的
-      //     收尾相位走，站着连点也能交替（站着不动时 Core 的 gaitPhase 是冻住的，
-      //     用它当基准等于永远同一条腿）。
-      if (attacking && combat.attackId !== lastAttackId) {
-        const freshAttack = !wasAttacking;
-        lastAttackId = combat.attackId;
-        attackStepIndex += 1;
-        // 走动中起手 / 第一次起手 → 对齐真实步态相位；站着连点 → 接上一刀的收尾相位
-        const alignReal = freshAttack && (!attackPhaseSeen || realDrive.speed > 0.05);
-        attackPhaseBase = alignReal ? realDrive.phase : attackPhasePrev;
-        attackPhaseSeen = true;
-      }
-      wasAttacking = attacking;
-      // v9p：淡出期（attacking=false 但 attackBlend>0）也继续走等效驱动，让相位 /
-      // 摆幅按 blend 平滑回落到真实步态；旧版在收势那一帧直接切回 realDrive
-      // （speed=0 → idle），步幅放大后这个单帧弹回会非常明显。
-      const drive = attackBlend > 0
-        ? attackGaitDrive(
-          realDrive, combat.attackProgress, attackStepIndex, attackBlend,
-          animCfg.stride, attackPhaseBase,
-        )
-        : realDrive;
-      lastDrive = drive;
-      // 只在攻击进行中记录「本段实际相位」，淡出期不记（那时 drive.phase 正在往
-      // real.phase 上靠，记进去会把下一段的起点拽回去）。
-      if (attacking) attackPhasePrev = drive.phase;
-
-      // ---- v9s.43 · 换向融合 ----
-      // 用**最终 drive**（含攻击等效驱动）的符号推进：`solveGait` 的前后摆幅 = dirF × wF ×
-      // 步幅/4，dirF 硬翻会让整条腿在一帧里镜像过去。这里让符号在 dirFlipSec 内走过 0，
-      // 摆幅随之收放（等价于两个方向的姿态交叉淡入），换向时腿先并一下再迈出去。
-      const flipSec = Math.max(0, gaitCfg.dirFlipSec ?? 0);
-      if (flipSec > 0) {
-        dirDriveF = slewDirSign(dirDriveF, drive.localForward >= 0 ? 1 : -1, dt, flipSec);
-        dirDriveR = slewDirSign(dirDriveR, drive.localRight >= 0 ? 1 : -1, dt, flipSec);
-      } else {
-        dirDriveF = drive.localForward >= 0 ? 1 : -1;
-        dirDriveR = drive.localRight >= 0 ? 1 : -1;
-      }
-
-      // ---- v9n 停步收相 ----
-      // Core 的 gaitPhase 只在有位移时推进；松手后位移趋零 → 相位冻结，而 solveGait
-      // 只要 speed>=EPS 就仍按该相位输出，角色于是「卡在最后一个跨步 pose」一小段时间。
-      // 这里在减速尾段接管：把相位推进到最近的双脚并拢点、摆幅同步淡到 0。
-      const stopSec = Math.max(0, gaitCfg.stopBlendSec || 0);
-      // 击退期间身体还在被推着走，不能收相（否则刚迈出的后撤步会被抽回待机）
-      const stopOn = stopSec > 0 && !attacking && !knockActive && c.grounded;
-      // v9o：v9n 只看「速度 < 50% 移速」，轻推摇杆做低速巡航时速度稳定在该区间，
-      // 收相照样走完并输出 idle —— 身体匀速平移、腿完全静止，就是用户反馈的「低速滑行」。
-      // 现在只把「已降到很低且仍在减速」当停步；重新加速或速度回升立即交还正常步态。
-      const gate = stopBlendGate(
-        speed, prevSpeed, moveSpeed,
-        gaitCfg.stopEnterRatio, gaitCfg.stopExitRatio,
-      );
-      if (!stopOn || gate.resume) {
-        stopT = -1;
-      } else if (stopT < 0 && gate.enter) {
-        stopT = 0;
-        stopPhase0 = c.gaitPhase;
-        stopPhaseEnd = nextFeetTogetherPhase(c.gaitPhase);
-        // v9s.55：斜跨的前脚 = 停步相位里更靠前的那只（= 最后踩出去的那只）。
-        // 与 solveStopInertia 的 leadLeft 同一判据 —— 惯性把左脚踩出去、斜跨却把
-        // 右脚留在前面，会读成收相结束时脚自己换了一次。
-        idleFrontLeft = leadFootIsLeft(c.gaitPhase, gaitCfg.plantLock);
-        stopSpeed0 = speed;
-        stopStride0 = Math.max(c.stride, EPS);
-        stopFwd = realDrive.localForward;   // gait 局部，给 solveStopGait 用
-        stopRight = realDrive.localRight;
-        // v9q：惯性方向存**世界**单位向量并锁定，收相期间速度衰减到 0 也不漂移
-        const inv = 1 / Math.max(EPS, speed);
-        stopDirWX = c.velocity.x * inv;
-        stopDirWZ = c.velocity.z * inv;
-      }
-      const oldPrevSpeed = prevSpeed;
-      prevSpeed = speed;
-      const inStop = stopOn && stopT >= 0;
-      if (inStop) stopT = Math.min(1, stopT + dt / stopSec);
-
-      // v9s：记录停步偏差消化窗口的驱动状态，供下一帧 hipYaw 淡出计算使用。
-      // 进入收相即启动（从 settled 也能重新进入下一次停步）；缓存一份避免重排整段
-      // 步态数据流（realDrive → 门控 → gaitInput 都依赖 gaitYaw/hipYaw）。
-      if (inStop && stopYawPhase !== 'blend') {
-        stopYawPhase = 'blend';
-        stopYawDrain = 0;
-      }
-      // 收相「进行中」才淡入偏差；stopT 到 1 即视为收相结束（afterStop 模式从此处
-      // 开始独立消化）。注意 inStop 变量本身在收相结束后仍为 true（继续输出待机），
-      // 所以不能用它判定收相是否走完。
-      lastInStop = inStop && stopT < 1;
-      lastStopT = stopT;
-      lastGateResume = gate.resume;
-      lastSpeed = speed;
-      lastPrevSpeed = oldPrevSpeed;
-
-      const gaitInput: GaitInput = inStop ? {
-        phase: stopPhase0,
-        speed: stopSpeed0,
-        moveSpeed,
-        localForward: stopFwd,
-        localRight: stopRight,
-        // v9s.43：收相是「停步那一刻方向的快照」，驱动符与冻住的 stopFwd 同向
-        dirF: dirDriveF,
-        dirR: dirDriveR,
-        legLength: v.legLength,
-        stride: stopStride0,
-        grounded: true,
-      } : {
-        phase: drive.phase,
-        speed: drive.speed,
-        moveSpeed,
-        localForward: drive.localForward,
-        localRight: drive.localRight,
-        dirF: dirDriveF,
-        dirR: dirDriveR,
-        legLength: v.legLength,
-        // v9p：攻击时喂「放大的等效步幅」（strideScale），走物理步幅路径让跨步更大；
-        // 拉 0 时 drive.stride=0，精确回到 v8d 的「摆幅随速度」回退路径。
-        stride: drive.stride ?? 0,
-        grounded: c.grounded,
-      };
-      // 攻击期间按 gaitScale 平滑淡出步态（gaitWeight=0 时淡出到静止基准）；腿、骨盆、摆臂
-      // 共用同一系数，保证上下半身同步，不会只淡出一半而出现错位。
-      let gaitPose = inStop
-        ? solveStopGait(gaitInput, gaitCfg, {
-            progress: stopT, phase0: stopPhase0, phaseEnd: stopPhaseEnd,
-          })
-        : solveGait(gaitInput, gaitCfg);
-
-      // ---- v9s.33 移动接管：收招期间腿要真的迈步 ----
-      // Core 在攻击全程保留 30% 自主移速，但攻击等效驱动在 progress≈1 时相位是冻结的，
-      // 腿停在收势姿态上；足部 IK 又把两只脚钉在地面 → 身体以 1.2 m/s 平移、脚不动，
-      // 玩家读到的就是「攻击结束后下盘滑一段」。
-      // 这里按**实际速度**把腿部姿态淡回真实步态（相位、步幅都来自 Core 的真实位移，
-      // 与身体位移严格配套）。active 阶段不接管 —— 那一段的位移由 lunge 决定，
-      // 交给合成跨步更自然；windup 只允许部分接管，保留蓄势的跨步姿态。
-      const takeover = animCfg.attack.moveTakeover;
-      if (takeover && !inStop) {
-        const cap = combat.phase === 'windup' ? takeover.windup
-          : combat.phase === 'recovery' ? takeover.recovery
-            : combat.phase === 'settle' ? takeover.settle
-              : 0; // active / idle：不接管
-        const span = Math.max(0.05, takeover.full - takeover.speed);
-        const ramp = clamp((realDrive.speed - takeover.speed) / span, 0, 1);
-        const target = clamp(cap, 0, 1) * ramp;
-        const rate = target > legTakeoverSm ? 10 : 6;
-        legTakeoverSm = clamp(legTakeoverSm + (target - legTakeoverSm) * (1 - Math.exp(-rate * dt)), 0, 1);
-      } else if (inStop) {
-        legTakeoverSm = 0;
-      } else {
-        legTakeoverSm = clamp(legTakeoverSm * Math.exp(-8 * dt), 0, 1);
-      }
-      if (legTakeoverSm > 0.001 && !inStop) {
-        const realPose = solveGait({
-          phase: realDrive.phase,
-          speed: realDrive.speed,
-          moveSpeed,
-          localForward: realDrive.localForward,
-          localRight: realDrive.localRight,
-          // v9s.43：与主步态共用同一组驱动符，接管混合时不会因符号不同而互相对冲
-          dirF: dirDriveF,
-          dirR: dirDriveR,
-          legLength: v.legLength,
-          stride: realDrive.stride ?? 0,
-          grounded: c.grounded,
-        }, gaitCfg);
-        gaitPose = mixLowerGait(gaitPose, realPose, legTakeoverSm);
-      }
-
-      // ---- v9s.55 · 待机斜跨站姿 ----
-      // 站定时把「两脚并拢、全身归零」换成「一脚前一脚后、重心压在承重腿」。
-      // 权重按速度平滑：走路时精确为 0（几何与旧版逐字节相同），停步 / 收招 / 站桩时升到 1。
-      // 与攻击 / 转身互斥 —— 那两种状态本来就要动腿，叠一个站姿只会互相抵消。
-      idleT += dt;
-      idleSink = 0;
-      idleShift = 0;
-      idleHipYaw = 0;
-      if (idleCfg) {
-        const idleAllowed = c.grounded && !attacking && !knockActive && !turnActive;
-        const targetIdle = idleAllowed ? idleStanceTarget(speed, idleCfg) : 0;
-        // 进入略慢（重心沉下去）、退出略快（起步先把腿交给步态），两端都不会突跳
-        const rate = targetIdle > idleStanceW ? idleCfg.smoothing : idleCfg.smoothing * 0.85;
-        idleStanceW += (targetIdle - idleStanceW) * (1 - Math.exp(-rate * Math.max(0, dt)));
-        if (idleStanceW < 1e-4) idleStanceW = 0;
-        if (idleStanceW > 0) {
-          const st = solveIdleStance(
-            idleFrontLeft, idleStanceW, Math.sin(idleT * 1.15), idleCfg,
-          );
-          gaitPose = mixIdleStance(gaitPose, st.pose, idleStanceW);
-          idleSink = st.sink * idleStanceW;
-          idleShift = st.shift * idleStanceW;
-          idleHipYaw = st.hipYaw * idleStanceW;
-        }
-      }
-
-      const gait = scaleGaitPose(gaitPose, weights.gaitScale);
-
-      // ---- v9s · 原地转身踏步 ----
-      // turnInPlace.active 时速度≈0，solveGait 直接返回 idle；若不补一层，身体转向时
-      // 两腿完全不动，就是「平滑差值下半身完全滑过去」。按转身进度叠加一次交替的
-      // 抬膝 / 前迈 / 侧摆（轴脚小、摆动脚大），两端包络归零，进出不抽动。
-      // 同时上面把 IK 权重临时置 0，让脚真的挪起来而不是被钉在原地。
-      lastTurnStep = 0;
-      if (turnActive && turn) {
-        const ts = solveTurnStep(turn.progress, turn.dir, gaitCfg);
-        const w = weights.gaitScale;
-        gait.legL.pitchX += ts.legL.pitchX * w;
-        gait.legL.rollZ += ts.legL.rollZ * w;
-        gait.legL.kneeX += ts.legL.kneeX * w;
-        gait.legR.pitchX += ts.legR.pitchX * w;
-        gait.legR.rollZ += ts.legR.rollZ * w;
-        gait.legR.kneeX += ts.legR.kneeX * w;
-        gait.pelvisY += ts.pelvisY * w;
-        lastTurnStep = ts.env;
-      }
-
-      // ---- v9p 停步惯性：最后一步踩出去 + 身体跟着惯性微前移，再收回待机 ----
-      // 腿角增量落在步态层；**骨盆位移必须放到 IK 基准之后**（见下方 1.1），
-      // 否则锚点会把「被惯性推走的骨盆」当成落点，脚跟着一起往前滑。
-      // t→1 脉冲归零，与 solveStopGait 的淡出一起平滑接回 idle，不残留姿态。
-      let stopBodyX = 0;
-      let stopBodyZ = 0;
-      let stopBodyDip = 0;
-      let stopChest = 0;
-      if (inStop) {
-        // v9q：方向按骨盆(bodyYaw)局部轴投影，而不是 gait(bodyYaw+hipYaw) 局部 ——
-        // 后者会让侧移停步时的身体前移歪掉一个 hipYaw（用户反馈方向不一致）。
-        const bd = bodyLocalDir(c.bodyYaw, stopDirWX, stopDirWZ);
-        const si = solveStopInertia(stopT, stopPhase0, bd.forward, bd.right, gaitCfg);
-        if (si.leadLeft) {
-          gait.legL.pitchX -= si.leadPitch;   // 负 = 脚向前踩出
-          gait.legL.kneeX += si.leadKnee;
-          gait.legR.pitchX += si.trailPitch;  // 跟随腿轻微后蹬
-        } else {
-          gait.legR.pitchX -= si.leadPitch;
-          gait.legR.kneeX += si.leadKnee;
-          gait.legL.pitchX += si.trailPitch;
-        }
-        stopBodyZ = si.bodyShift * si.fwdN;
-        stopBodyX = si.bodyShift * si.rightN;
-        stopBodyDip = si.bodyDip;
-        stopChest = si.chestPitch;
-        lastStopStep = si.leadPitch;
-        lastStopShift = si.bodyShift;
-        lastStopDip = si.bodyDip;
-      } else {
-        lastStopStep = 0;
-        lastStopShift = 0;
-        lastStopDip = 0;
-      }
-      lastLegs = {
-        lp: gait.legL.pitchX, lr: gait.legL.rollZ,
-        rp: gait.legR.pitchX, rr: gait.legR.rollZ,
-      };
-
-      // 1) 基础步态：两腿各自俯仰 / 侧摆 / 抬膝，骨盆重心转移与起伏
-      if (!c.grounded) {
-        legL.root.rotation.x = -0.55;
-        legR.root.rotation.x = -0.25;
-        legL.joint.rotation.x = 0.75;
-        legR.joint.rotation.x = 0.55;
-        armL.root.rotation.x = -0.9;
-        armR.root.rotation.x = -0.7;
-        armL.joint.rotation.x = -0.6;
-        armR.joint.rotation.x = -0.6;
-        legL.root.rotation.z = 0;
-        legR.root.rotation.z = 0;
-        // 空中：骨盆保持髋部基准（update 开头已归零），不做起伏 / 侧倾
-      } else {
-        legL.root.rotation.x = gait.legL.pitchX;
-        legR.root.rotation.x = gait.legR.pitchX;
-        legL.root.rotation.z = gait.legL.rollZ;
-        legR.root.rotation.z = gait.legR.rollZ;
-        legL.joint.rotation.x = gait.legL.kneeX;
-        legR.joint.rotation.x = gait.legR.kneeX;
-        // v9s.32：持械姿态 = 步态摆臂 × 该武器的摆臂倍率 + 基础偏移。
-        // 偏移是「相对」的，所以走路时依然保留步伐摆动（只是重武器摆得更少），
-        // 站住时则停在武器自己的持械角度上。
-        const sk = stanceCfgNow ? stanceWeight : 0;
-        const swingScale = 1 + (((stanceCfgNow?.armSwing ?? 1) - 1) * sk);
-        const offR = stanceCfgNow?.armR;
-        const offL = stanceCfgNow?.armL;
-        const armLx = gait.armL * swingScale + (offL?.pitch ?? 0) * sk;
-        const armRx = gait.armR * swingScale + (offR?.pitch ?? 0) * sk;
-        armL.root.rotation.x = armLx;
-        armR.root.rotation.x = armRx;
-        // v8g：肘朝身前折（负号）；顺手修旧版 armR 误用 gait.armL 的取值
-        armL.joint.rotation.x = -(0.18 + armLx * 0.2) + (offL?.elbow ?? 0) * sk;
-        armR.joint.rotation.x = -(0.18 + armRx * 0.2) + (offR?.elbow ?? 0) * sk;
-        // 手臂 roll / yaw 每帧归零：applyCombatPose 的大剑双手分支会写这两项
-        armL.root.rotation.z = (offL?.roll ?? 0) * sk;
-        armR.root.rotation.z = (offR?.roll ?? 0) * sk;
-        armL.root.rotation.y = (offL?.yaw ?? 0) * sk;
-        armR.root.rotation.y = (offR?.yaw ?? 0) * sk;
-        // 骨盆起伏 / 左右重心转移 / 侧倾统一写在共享 pelvis 上：
-        // 上下半身由层级自动联动，不必再分别给两个并列组手动对齐同一份位移。
-        pelvis.position.x = gait.pelvisX;
-        pelvis.position.y = legLen + gait.pelvisY;
-        // v9q：惯性位移不写在这里（IK 基准之前），改到下方 captureIKBase 之后叠加
-        pelvis.position.z = 0;
-        pelvis.rotation.z = gait.pelvisRoll;
-      }
-
-      // ---- v8g IK 基准：步态层刚写完、还没被上层程序动画推走的骨盆 / 下盘 ----
-      // 受击后坐 / 落地缓冲 / 攻击跨步 / 惯性下沉都会改写这些值，末尾的 IK 层
-      // 会把差值吸收进髋 / 膝角，让脚仍踩在步态决定的落点上。
-      mark('1.2 gait');
-      const ikBase = captureIKBase(pelvis, lower);
-      // v9s：本帧实际采用的 IK 配置。
-      //  - 停步惯性期间强制 weight=1：默认 0.9 会留下约 10% 的水平钉地残差，
-      //    满权重才能让 applyFootIK 把脚精确拉回「未位移」的锚点；
-      //  - 原地转身期间 weight=0：转身本来就是脚在挪，钉死反而看不到踏步；
-      //  - 其余帧沿用全局配置（enabled=false 时整层降级，见下）。
-      const ikCfg = turnActive
-        ? { ...ikConfig, weight: 0 }
-        : inStop && ikConfig.enabled
-          ? { ...ikConfig, weight: 1 }
-          : ikConfig;
-      const ikW = ikCfg.enabled && c.grounded && ikCfg.weight > 0
-        ? clamp(ikCfg.weight, 0, 1) * (attacking ? clamp(ikCfg.attackScale, 0, 1) : 1)
-        : 0;
-
-      // 1.1) v9s：停步惯性 —— 身体（骨盆 + 下半身）一起被惯性带走，脚由 IK 拉回原位。
-      // 旧版给 lower 等量反向补偿（脚净位移 0），结果下半身完全不动、只有骨盆 / 上身
-      // 前移，观感就是「上身和下半身分离」。现在水平方向 lower 不再补偿：它是 pelvis
-      // 的子节点，会随骨盆一起走，上下半身同步；脚的世界位置多出 (dx, dz)，由
-      // applyFootIK（base 捕获的是未位移的脚位）反解髋膝角精确拉回。
-      //
-      // 垂直下沉必须单独补偿，不能只靠 IK：骨盆下沉后 hip 也变低，原脚位锚点相对 hip
-      // 超出了腿的臂展（l1+l2），IK 解被 clamped，脚仍会陷进地面 —— 这正是用户反馈的
-      // 「下沉导致脚步穿地」。给 lower 等量抬回，相当于一根「不跟随下沉的 IK 辅助基准」，
-      // 无需真的增加辅助骨骼。IK 全局关闭时水平位移也降级为反向补偿，保证脚不滑。
-      pelvis.position.x += stopBodyX;
-      pelvis.position.z += stopBodyZ;
-      pelvis.position.y -= stopBodyDip;
-      lower.position.y += stopBodyDip;
-      if (ikW <= 0) {
-        lower.position.x -= stopBodyX;
-        lower.position.z -= stopBodyZ;
-      }
-      // v9s.55：斜跨的下沉 / 重心侧移同样写在 IK 基准之后 —— 锚点取的是「还没沉、
-      // 还没偏」的脚位，所以脚被钉在原地，IK 把差值反解成承重腿的屈膝与髋侧摆。
-      // 写进步态层（pelvisY / pelvisX）会连脚一起搬走，等于把走歪的落点当成正确落点。
-      if (idleSink > 0 || idleShift !== 0) {
-        pelvis.position.y -= idleSink;
-        lower.position.y += idleSink * (1 - clamp(ikW, 0, 1));
-        pelvis.position.x += idleShift;
-        if (ikW <= 0) lower.position.x -= idleShift;
-      }
-      mark('1.3 stop');
-
-      // 1.5) v8g 惯性分层：盆骨带一点倾斜 + 小幅重心平移 + 移动时略微下沉。
-      // 旧版只把惯性倾到 upper，盆骨完全不动，像「上身自己往前折」。现在同一份惯性
-      // 在盆骨上取小比例（腿只带一点点），并让跑动时重心压低；脚由 IK 钉地。
-      const speedRatio = speed / Math.max(moveSpeed, EPS);
-      wristSpeedRatio = speedRatio;
-      const crouchRate = Number.isFinite(leanCfg.crouchSmoothing) ? leanCfg.crouchSmoothing : 8;
-      const kc = 1 - Math.exp(-Math.max(0, crouchRate) * dt);
-      crouchSmooth += (clamp(speedRatio, 0, 1) - crouchSmooth) * kc;
-      const inertia = solveInertiaPose(
-        { leanForward, leanSide, speedRatio: crouchSmooth }, leanCfg,
-      );
-      pelvis.rotation.x += inertia.pelvisPitch;
-      pelvis.rotation.z += inertia.pelvisRoll;
-      pelvis.position.x += inertia.pelvisX;
-      pelvis.position.z += inertia.pelvisZ;
-      pelvis.position.y -= inertia.crouch;
-      // IK 关闭时把下沉量补偿回下盘，脚不穿地；IK 开启时由锚定层吸收（腿自然屈膝）。
-      lower.position.y += inertia.crouch * (1 - clamp(ikW, 0, 1));
-      // v9s.52：驼背体型的**常驻屈膝**。和 crouch 同一套机制 —— 骨盆整体下沉，
-      // 足部 IK 把脚钉回地面，膝盖就被「压」出一个固定前屈角。
-      // 不用额外写膝角：IK 已经知道脚该在哪，写死角度反而会跟步态 / 受击打架。
-      if (kneeSink > 0) {
-        pelvis.position.y -= kneeSink;
-        lower.position.y += kneeSink * (1 - clamp(ikW, 0, 1));
-      }
-      mark('1.5 inertia');
-
-      // 1.7) v9s.64 基础体态 · 骨盆升降 / 后坐。
-      //   为什么在惯性层之后、战斗姿态之前：它是一个**静止基准**，不能被攻击姿态的
-      //   混合权重稀释成「打起来就消失」；同时步态已经写完 pelvis，叠加不会互相覆盖。
-      //   为什么抬得动：足 IK 在 4) 才跑，骨盆抬 / 沉都会反解成屈膝，脚仍钉在地面。
-      //   ⚠ 硬边界：两骨 IK 的可达上限 = legLength，而默认站姿已经用满（腿是直的），
-      //   所以 pelvisLift 单独用会让脚离地；必须配 pelvisDrop 先屈膝换行程。
-      if (posture && ((posture.pelvisLift ?? 0) !== 0 || (posture.pelvisDrop ?? 0) !== 0
-        || (posture.pelvisBack ?? 0) !== 0)) {
-        const lift = (posture.pelvisLift ?? 0) - (posture.pelvisDrop ?? 0);
-        pelvis.position.y += lift;
-        pelvis.position.z -= posture.pelvisBack ?? 0;   // 正 = 后坐（-Z 是屁股方向）
-        // IK 关闭时把升降补回下盘，脚不跟着飞（与 crouch / kneeSink 同一处理）
-        lower.position.y -= lift * (1 - clamp(ikW, 0, 1));
-      }
-      mark('1.7 posture-pelvis');
-
-      // 2) 战斗姿态覆盖（只在攻击 / 蓄力 / 停顿期间生效）
-      //    v9s.29：进出战斗各有一段交叉淡入淡出 —— 先记下「不打这一击时的待机姿态」，
-      //    写完战斗姿态后按权重混合，待机 ↔ 起手 / 收招不再单帧换姿势。
-      const combatActive = combat.phase !== 'idle'
-        || (combat.charging && combat.weapon === 'bow');
-      // v9s.55：战斗姿态的进出改成「跟阶段等长」。
-      //
-      // 旧版淡入固定 0.1s、淡出固定 0.16s，与动作本身的节奏无关：剑盾 windup 只有
-      // 0.09s，0.1s 淡入等于整个起手都在混合里（永远走不到蓄势帧）；大剑 windup 0.16s
-      // 却只给 0.1s，从垂手到高举 1.5 rad 被压进 6 帧 —— 读起来是「啪一下抬手」。
-      // 现在起手跨满 windup、收招跨满 recovery（+ 半个 settle），交叉淡出就是动作本身。
-      const fadeTarget = (combatActive
-        && combat.phase !== 'recovery' && combat.phase !== 'settle') ? 1 : 0;
-      const poseIn = Number.isFinite(swingCfg.poseIn) ? (swingCfg.poseIn as number) : 0.1;
-      const poseOut = Number.isFinite(swingCfg.poseOut) ? (swingCfg.poseOut as number) : 0.16;
-      const windupDur = Math.max(0.02, combat.timings.windup);
-      const recoverDur = Math.max(0.02, combat.timings.recovery + combat.timings.settle * 0.5);
-      // 显式配 0 = 关掉过渡（A/B 对照用，等价于硬切）；否则与阶段等长
-      // 起手只占 windup 的前 75%：剩下 1/4 留在蓄势帧上，「抬手 → 定住 → 挥出」
-      // 才有节奏。淡入铺满整个 windup 的话，蓄势姿态刚到位就开始挥，等于没有蓄势。
-      const fadeDur = fadeTarget > combatPoseW
-        ? (poseIn <= 0 ? 1e-3 : clamp(Math.max(poseIn, windupDur * 0.75), 0.05, 0.30))
-        : (poseOut <= 0 ? 1e-3 : clamp(Math.max(poseOut, recoverDur * 0.85), 0.08, 0.42));
-      if (combatPoseW !== fadeTarget) {
-        const step = dt / fadeDur;
-        combatPoseW = clamp(
-          combatPoseW + (fadeTarget > combatPoseW ? step : -step), 0, 1,
-        );
-      }
-      // v9s.32 / v9s.73：躯干朝向的持械偏移。
-      //
-      // v9s.73 起**不再随攻击权重让位**：它是「基础姿势」的一部分，攻击层只是往
-      // 上面叠增量（`delta = 攻击 ⊗ 站姿⁻¹`）。让位的话基准就落不到 base 里，
-      // w=1 时会少掉整个站姿扭转（剑盾 0.12 rad ≈ 7°）。
-      if (stanceCfgNow) {
-        upper.rotation.y += (stanceCfgNow.torsoYaw ?? 0) * stanceWeight;
-        upper.rotation.x += (stanceCfgNow.torsoPitch ?? 0) * stanceWeight;
-      }
-      mark('1.1 stance');
-      if (combatPoseW > 0 || combatActive) {
-        captureBasePose();
-        // 基准每帧重建：站姿会随武器切换淡入（0.22s），缓存的唯一收益是省一次欧拉合成，
-        // 却要再维护一条「权重变了没」的判据 —— 不值得。
-        buildAttackReference(stanceCfgNow, stanceWeight);
-      }
-      applyCombatPose(combat, dt);
-      // v9s.73：满权重也合成（base ⊗ delta），不再要求 0<w<1。
-      // 旧版 w=1 直接返回、骨骼就是攻击绝对姿态 —— 那样基础里的步态摆臂 / 体态
-      // 会被整层覆盖；现在攻击只贡献「相对站姿的偏转」，下面那层原样保留。
-      if (combatPoseW > 0) blendCombatPose(combatPoseW);
-      mark('2.0 combat');
-      // 2.05) 法杖引导姿态：不进近战状态机，在基础步态之上单独叠加（v7c #12）
-      applyChannelPose(channeling, c.gaitPhase);
-      mark('2.05 channel');
-      // 2.06) v9a 派生招姿态（举盾前撞）：与 combat.phase 正交，按 link.progress 独立驱动
-      applyLinkPose(link);
-      mark('2.06 link');
-
-      // 2.1) 大剑移动拖地：非攻击且正在移动时，把剑身额外俯放，剑尖贴近地面。
-      //      攻击时 dragAngle 平滑归零，剑回到双手持握基准姿态。
-      //      挂点角本身在 3.6（腕部之后）统一写，那里才能拿到完整的手臂链。
-      const greatOn = combat.weapon === 'greatsword';
-      const sp = Math.hypot(c.velocity.x, c.velocity.z);
-      const wantDrag = greatOn && combat.phase === 'idle' && sp > 0.5;
-      const dragTarget = wantDrag ? Math.min(1.15, sp / Math.max(moveSpeed, 0.001) * 0.9) : 0;
-      dragAngle += (dragTarget - dragAngle) * (1 - Math.exp(-6 * dt));
-      // 记下「姿态层刚写完、惯性 / 受击还没叠」的躯干俯仰：
-      // 剑身仰角要抵消的是它，而不是把后续的受击后仰也一起抵消掉。
-      const torsoPitchForBlade = upper.rotation.x;
-
-      // 2.2) 弓 / 箭「向前 90°」补偿：持弓左臂前伸、拉弦右臂抬肘累计约 90° 俯仰，
-      //      会把弓面和搭在弦上的箭转成朝天 / 朝地。这里抵消手臂的 X 旋转，
-      //      让弓面正对前方、箭沿身体 +Z 指向正前方（后拉仍沿局部 -Z，语义不变）。
-      if (combat.weapon === 'bow') {
-        bowModel.g.rotation.x = -(armL.root.rotation.x + armL.joint.rotation.x);
-        arrowModel.rotation.x = -(armR.root.rotation.x + armR.joint.rotation.x);
-      }
-
-      // 2.5) 受击分层覆盖（v8f）。先记下攻击旋身角：头部补偿只抵消「主动旋身」，
-      //      受击带来的肩部扭转应让头跟着一起偏，不该被 headPivot 反向抵消。
-      const combatSpin = upper.rotation.y;
-      applyHurt(hurt, c.bodyYaw);
-      mark('2.5 hurt');
-
-      // 2.6) 移动惯性倾斜叠加：启动前倾 / 刹车后仰 / 绕圈侧倾。
-      //      受击时减半，避免与受击后仰打架；攻击时速度差分很小，倾斜自然趋零。
-      //
-      //      v9s.73：这一层**写在攻击合成之后**，所以它是叠加在攻击之上的独立增量：
-      //      攻击层决定「手往哪挥」，lean 决定「身体被惯性推到哪」，两者不共享权重、
-      //      也不互相覆盖。顺序本身就是解耦，不需要额外的混合通道。
-      //
-      //      为什么仍用局部欧拉（而不是 `pitchInModelSpace`）：`upper` 的父节点是
-      //      `pelvis`，它的偏航恒为 0（髋的偏航在兄弟节点 `lower` 上），只有一个
-      //      几度以内的步态侧倾。父链几乎不转时模型空间与局部空间逐位等价，
-      //      而欧拉写法能让 `distributeYaw` 继续把 `rotation.y` 当「纯偏航」读
-      //      （复合四元数分解出的 y 会带 4.6e-4 的串扰，头部朝向断言会失守）。
-      const leanScale = hurt.type === 'none' ? 1 : 0.4;
-      // v9p：停步惯性让上身跟着微微前倾，随脉冲两端归零
-      // （`stopChest` 不乘 leanScale —— 它是停步收势，不是受击反应）
-      upper.rotation.x += leanForward * leanScale + stopChest;
-      // 侧移时的程序化身体侧倾（v8）与惯性侧倾叠加；受击时同样减半
-      upper.rotation.z += (leanSide + gait.sideLean) * leanScale;
-      mark('2.6 lean');
-
-      // 2.7) v8c 跳跃 / 落地蓄力缓冲：纯姿态「叠加」，绝不写 Core 的 position / velocity。
-      //  屈膝 + 髋前倾让脚大致留在原地，重心下沉 + 上半身前倾形成「蓄力吸收冲击」，
-      //  脉冲由 Core 时间归一化，结束后自动归零、完全交还给步态 / 攻击层。
-      if (landPulse > 0) {
-        legL.root.rotation.x -= landCfg.hipPitch * landPulse;
-        legR.root.rotation.x -= landCfg.hipPitch * landPulse;
-        legL.joint.rotation.x += landCfg.kneeBend * landPulse;
-        legR.joint.rotation.x += landCfg.kneeBend * landPulse;
-        // v8f：下沉写在共享骨盆；下盘相对骨盆反向补偿，脚只跟着下沉 lowerScale 的比例
-        pelvis.position.y -= landCfg.crouchDepth * landPulse;
-        lower.position.y += landCfg.crouchDepth * (1 - landCfg.lowerScale) * landPulse;
-        upper.rotation.x += landCfg.upperPitch * landPulse;
-        armL.root.rotation.x -= landCfg.armTuck * landPulse;
-        armR.root.rotation.x -= landCfg.armTuck * landPulse;
-      }
-      mark('2.7 land');
-
-      // 2.8) v8d 挥击跨步层（受 lowerBodyWeight 控制）：所有武器 / 所有攻击段统一叠加。
-      //  由 attackProgress 派生、连击左右脚交替领先，两端自动归零不残留；
-      //  只写腿与骨盆（下盘），上半身跨步仍由 applyStep 负责，避免重心重复下沉。
-      if (attackLegWeight > 0 && c.grounded) {
-        const stride = attackStridePose(combat.attackProgress, attackStepIndex, animCfg.stride);
-        const s = attackLegWeight;
-        legL.root.rotation.x += stride.legL.pitchX * s;
-        legR.root.rotation.x += stride.legR.pitchX * s;
-        legL.root.rotation.z += stride.legL.rollZ * s;
-        legR.root.rotation.z += stride.legR.rollZ * s;
-        legL.joint.rotation.x += stride.legL.kneeX * s;
-        legR.joint.rotation.x += stride.legR.kneeX * s;
-        pelvis.position.x += stride.pelvisX * s;
-        pelvis.position.y += stride.pelvisY * s;   // 负值 = 重心下沉
-        pelvis.rotation.z += stride.pelvisRoll * s;
-      }
-      mark('2.8 step');
-
-      // 2.82) v9s.76 heel-toe roll：脚掌绕前掌枢轴折一下。
-      //   `footTip`（IK 锚点）与 `ankle.position` 都不动 —— 只改前掌折角，
-      //   所以步态的零滑步性质不受影响，脚在世界里的落点与旧版逐帧一致。
-      //   权重取「速度 / 攻击跨步」两者较大者：站定时 `gaitPhase` 是冻的，
-      //   不乘权重会把某一相位（比如蹬离）的折角永久留在静止姿态上。
-      {
-        const htw = clamp(Math.max(attackBlend, clamp(gaitSpeed / 1.5, 0, 1)), 0, 1);
-        for (let i = 0; i < 2; i++) {
-          const leg = i === 0 ? legL : legR;
-          if (htw <= 1e-4) {
-            leg.ball.rotation.x = 0;
-            continue;
-          }
-          const TAU2 = Math.PI * 2;
-          const p = ((drive.phase + (i === 0 ? 0 : Math.PI)) % TAU2 + TAU2) % TAU2;
-          leg.ball.rotation.x = heelToeAngle(p / Math.PI) * htw;
-        }
-      }
-      mark('2.82 heel-toe');
-
-      // 2.85) v9s.23 肩部（上臂根部）位移：必须在手臂角度全部写完之后，
-      //   否则读到的是上一帧的俯仰，耸肩会慢一帧；又必须在副手 IK 之前，
-      //   否则 IK 会用旧肩点解算，握点差一个肩位移。
-      applyShoulderPose(attacking, combat.weapon);
-      mark('2.85 shoulder');
-
-      // 2.88) v9s.33 自动重心修正：把骨盆（带着整个上半身）往质心偏的那一侧挪回几毫米。
-      //   只处理侧向（前后要靠跨步）；幅度上限 4.5cm，且随 `autoCounter` 关闭。
-      if (balanceCfg?.enabled && balanceCfg.autoCounter && Math.abs(balanceShift) > 1e-4) {
-        pelvis.position.x += balanceShift;
-      }
-      mark('2.88 balance');
-
-      // 2.9) v9s.22 四肢 squash & stretch：放在所有姿态层之后、朝向与 IK 之前。
-      //  形变只影响骨骼长度与粗细，不写 position / rotation，所以不会和受击、跨步、
-      //  落地缓冲打架；足部 IK 在下一步读 footTip 世界坐标，读到的是形变后的脚位。
-      if (stretchCfg.enabled) {
-        const swinging = combat.phase !== 'idle' && !combat.charging;
-        const sw = swinging ? swingCurve(combat.attackProgress) : 0;
-        // 「砍到底」的拐点：swing 从高位掉头向下 —— 与 Core 的 active 末段一致。
-        // 用它当命中脉冲，不需要从 Core 借事件通道，也不会漏掉空挥（空挥也该有回弹）。
-        if (swinging && prevSwingVal > 0.55 && sw < prevSwingVal - 1e-4) impactPulse = 1;
-        prevSwingVal = sw;
-        impactPulse = decayImpact(impactPulse, dt, stretchCfg.impactDecay);
-        const target = solveStretch(
-          {
-            swing: sw,
-            charge: combat.charging ? combat.charge : 0,
-            impact: impactPulse,
-            speedRatio,
-            grounded: c.grounded,
-          },
-          stretchCfg,
-        );
-        lastStretch = smoothStretch(lastStretch, target, dt, stretchCfg.smoothing);
-      } else {
-        lastStretch = { ...NEUTRAL_STRETCH };
-      }
-      applyStretchPose(lastStretch);
-      mark('2.9 stretch');
-
-      // 3) 朝向三段分离：root 已由 three-scene 设为 bodyYaw
-      //    下盘 = 上面算出的连续 hipYaw（v8b：跟随移动方向带转，但绝不跨 ±π 跳变）；
-      //    头部先于身体转向目标（补偿攻击旋身，仍用 wrapAngle 走最短弧，但其限幅很小、
-      //    受 headTurnRate 平滑，不会造成可见跳变）。
-      // v9s.55：站定时下半身斜对前方一点（斜跨），走路时 idleHipYaw 精确为 0
-      lower.rotation.y = hipYaw + idleHipYaw;
-      // v9o：胸随下盘按配置比例带转（下盘转得多、胸转得少），避免「只有腿在偏、
-      // 上身还正对前方」的拧巴感。hipYaw 已平滑，线性缩放不会引入跳变。
-      chestYaw = chestYawFromHip(hipYaw, gaitCfg.chestYawScale, gaitCfg.chestYawMaxDeg);
-      // v9s.66：这里**不再直接写 upper**，改到 splitSpine 之后按腰 / 胸分账（见 3.01）。
-      //   原因：写进 upper 会被 splitSpine 按腰 / 胸（58/42）摊掉，胸段实际只吃到
-      //   `chestYaw × 0.42`（40° 下盘 → 胸只转 10°），看起来「胸的朝向根本没变」，
-      //   而腿根却跟着下盘转满 40°。分账之后总角不变，胸段吃大头。
-      // 只补偿主动攻击旋身，不含受击扭转（见 2.5 说明）；v9o 再补偿胸偏转，
-      // 让头仍朝 Core 给的 headYaw（目标方向）而不是跟着胸一起偏走。
-      const spin = combatSpin;
-      headYawTarget.rotation.y = wrapAngle(c.headYaw - c.bodyYaw - spin - chestYaw);
-      // v9s.18：俯仰注视。Core 给的 headPitch 以「+ = 抬头」为正，three 的 rotation.x
-      // 正值是低头（+Z 转向 -Y），所以取反。身体只吃其中一小部分（bodyPitch），
-      // 叠加在上面的惯性前倾之上 —— 「整个人抬眼看」，而不是头单独在脖子上折。
-      headPivot.rotation.x = -clamp(c.headPitch ?? 0, -0.7, 0.7);
-      upper.rotation.x += -clamp(c.bodyPitch ?? 0, -0.4, 0.4);
-      // v9s.52：驼背是**体态的基准**，不是动作 —— 叠加在所有动态层之后、脊柱拆分之前，
-      // 于是它会被 splitSpine 按腰 / 胸权重拆成两段弯折（看起来是「弓着」而不是「整根斜」）。
-      // 头再反向抬起来一点：驼背 18° 时脸会朝地，老人是「弓着腰但抬眼看人」。
-      if (hunch > 0) {
-        upper.rotation.x += hunch;
-        headPivot.rotation.x -= hunch * 0.55;
-        // 头前伸：驼背的人脖子会往前探，不是原地低头（下面归零区每帧复位）
-        headPivot.position.z = hunch * 0.10;
-      }
-      mark('2.95 facing');
-
-      // 2.96) v9s.64 基础体态 · 躯干俯仰 / 弓腰 / 头。与 hunch 同一个插入点
-      //   （动态层全部写完、splitSpine 之前），所以两者可以叠加而不是互相覆盖。
-      //   pitch 进 splitSpine 摊成腰 + 胸的弧；waist 在拆分之后单独折腰段（见下方 3.0）。
-      if (posture) {
-        // 姿态预算（v9s.64）：动态层已经吃掉多少前倾，体态只能用剩下的空间。
-        // 不做这件事的后果是实测到的：挥砍自带 ~30° 前压，叠在 65° 体态上 = 95°，
-        // 画面读作「整个人扑倒在地」，而且头会插进地面。
-        // 攻击期间只保留一半体态（`keep`），再被 `maxTotal` 夹一次 —— 夹完的头要
-        // 用**实际吃进去的角度**反算抬头量，否则体态被夹掉多少，脸就朝上多少。
-        const keep = 1 - clamp(attackBlend, 0, 1) * 0.5;
-        const room = Math.max(0, POSTURE_MAX_TOTAL - upper.rotation.x);
-        const applied = posturePitch > 0
-          ? Math.min(posturePitch * keep, room)
-          : posturePitch * keep;
-        upper.rotation.x += applied;
-        postureAppliedPitch = applied;
-        // 腰折同样受 keep 影响；具体角度在 splitSpine 之后写（那里才是腰段）。
-        postureAppliedWaist = postureWaist * keep;
-        // 头反向抬：pitch 60° 时脸会直接朝地，headLift=1 才把视线拉回水平。
-        headPivot.rotation.x -= (applied + postureAppliedWaist) * (posture.headLift ?? 0);
-        // 前倾的颈椎会把头送到胸口前方；reach 让脖子真的伸出去，而不是头留在原地转。
-        headPivot.position.z = (posture.headReach ?? 0) * keep;
-        headPivot.position.y = headPivotBaseY - (posture.neckDrop ?? 0);
-      }
-      mark('2.96 posture');
-
-      // v9s.33：躯干总角在此刻已经写完（步态 / 受击 / 惯性 / 持械 / 朝向）。
-      // 拆分必须早于腕部与剑身反解 —— 它们读的是「躯干实际朝到哪」。
-      splitSpine();
-      mark('3.0 split');
-
-      // 3.01) v9s.66/v9s.70 偏航沿链分配。
-      //   v9s.66 的教训：写进 `upper` 再拆分，胸段只吃到 42%，「胸的朝向根本没变」。
-      //   v9s.70 的教训：把总角按 58/42 摊开，腰段是**从 0 起算**的 —— 下盘一转，
-      //   链上就出现「髋 40° → 腰 7° → 胸 24°」的先减后增，读起来正是「腿根转了、
-      //   腰没转、胸又转了」。偏航必须像真脊柱一样**锚在髋上单调过渡**。
-      if (chestYaw !== 0) {
-        upper.rotation.y += chestYaw;
-        if (intendedTorso) intendedTorso.y += chestYaw;
-      }
-      distributeYaw();
-      mark('3.01 yaw');
-
-      // 3.0) v9s.64 弓腰：拆分之后再把 waist 折在腰段（`upper` 就是腰段的节点）。
-      //   为什么不在拆分前加：那会被 42/58 摊到胸段，读起来是「整根斜」而不是「腰塌了」。
-      //   为什么必须回写 intendedTorso：帧尾的泄漏守卫拿它比对总角，
-      //   少记这一笔就会被当成「有人在 split 之后把 upper 当总角写」。
-      if (postureWaist !== 0 && postureAppliedWaist !== 0) {
-        upper.rotation.x += postureAppliedWaist;
-        if (intendedTorso) intendedTorso.x += postureAppliedWaist;
-      }
-      mark('3.05 waist');
-
-      // 3.05) v9s.70 髋块分担俯仰：骨盆 → 腰这一级台阶太陡（0° 对 37°），
-      //   背面裂开的楔形洞有 8.8cm，一块不转的髋块盖不住。让它吃 45%，
-      //   台阶变成 0° → 17° → 37°，每级缺口 4cm 以内，上一级顶面就能盖住。
-      //   只在有髋块时存在（目前仅鱼人）：直立体型没有这块。
-      if (hipMesh) {
-        hipMesh.rotation.x = upper.rotation.x * clamp(posture?.hipShare ?? 0.45, 0, 1);
-      }
-
-      // 3.1) v9s.65 手臂回正。躯干压平之后上臂跟着**胸段**一起倒向地面，
-      //   手垂到脚边、武器戳进土里（实测：肩到手几乎贴在小腿上）。
-      //   这里让上臂反向转回来，保持「肩 → 手」接近竖直。
-      //
-      //   为什么读 `chest.rotation.x` 而不是体态总角：肩挂在胸段上，手臂实际吃到的
-      //   就是这一段的角度（腰段 42% 已经由 `upper` 吃掉，不影响肩）。用总角会过补偿，
-      //   高前倾时手会反过来举到头顶。
-      //   为什么系数不给 1：完全抵消会把胳膊转进胸腔里。0.55 是「手落在身前」。
-      //
-      //   为什么放在 splitSpine 之后：拆分之前还读不到胸段角。
-      const armDrop = posture?.armDrop ?? 0;
-      if (armDrop > 0 && chest.rotation.x > 1e-4) {
-        const back = chest.rotation.x * armDrop;
-        // v9s.66：在模型空间里往回压。局部 X 只在「胸段没偏航」时才指向角色左右；
-        // 走路带转 / 攻击旋身之后局部 X 已经歪了，`rotation.x -= back` 会变成斜着掰手臂 ——
-        // 鱼人这种扁宽躯干上尤其明显（手会朝侧前方支出去）。
-        pitchInModelSpace(armL.root, root, -back);
-        pitchInModelSpace(armR.root, root, -back);
-      }
-
-      // 3.4) v9s.24 腕部滞后：放在朝向 / 胸偏转之后 —— 它读的就是「躯干已经转到哪」，
-      //      早一步读会漏掉 chestYaw，横向甩动就只在攻击时才有、走路时没有。
-      //      又在副手握持之前 —— 握持 IK 取的是柄的世界坐标，腕部一摆，柄就动了。
-      // 传 frameDt 而不是 clamp 过的 dt：暂停 / 命中定格时 frameDt 为 0，
-      // 腕部必须真正冻结（clamp 后的 dt 下限是 1/240，会漏出微小抖动）。
-      applyWrist(frameDt, combat.comboIndex);
-
-      // 3.55) v9s.25 剑身仰角反解：数据给的是「剑离水平面多少度」，
-      //       这里按实际手臂链换算成挂点角。必须在腕部之后、副手握持之前 ——
-      //       腕滞后是链上的一环，副手 IK 又取柄的世界坐标。
-      // 体态是 3.0 之后才写进躯干的，这里把它加回「剑要抵消多少俯仰」——
-      // 只加**实际吃进去**的量（预算夹过的），否则高前倾时剑会反过来指向天空。
-      applyBladeTarget(combat, torsoPitchForBlade + postureAppliedPitch + postureAppliedWaist);
-
-      // 3.5) v9s.22 副手握持：必须在朝向 / 胸偏转都写完之后解算 ——
-      //  上半身一转动，柄的世界位置就变了，早一步解会「握在空气里」。
-      //  只在双手武器挥击期间接管，其余时间（走路 / 收刀）保持步态摆臂。
-      const gripPhase = combat.weapon === 'greatsword' && !combat.charging
-        && (combat.phase !== 'idle' || combatPoseW > 0);
-      if (gripPhase) {
-        root.updateWorldMatrix(true, true);
-        // v9s.23：起手就给 0.65 的 IK 权重，避免「剑还没握住就挥了」。
-        // v9s.29：进入战斗姿态改成 0.1s 交叉淡入后，0.65 的权重会让左手在淡入期间
-        // 停在离柄轴 0.23m 的空中（旧版是硬切，第一帧姿态已经到位，所以看不出来）。
-        // 双手武器从起手到收招本来就该是握死的：攻击期间权重给满，只在收招淡出时
-        // 随 combatPoseW 松开 —— 松开的过程本身就是「手离开剑柄」。
-        const gripW = combat.phase === 'idle'
-          ? Math.max(combatPoseW, attackBlend)
-          : 1;
-        applySecondaryGrip(clamp(gripW, 0, 1), dt);
-      }
-
-      // 4) v8g 足部 IK 锚定：放在所有姿态层之后，把「骨盆被额外推走」的差值
-      //    反解进髋 / 膝角。空中不钉脚（让腿随身体收起）；enabled=false 时整层跳过，
-      //    精确回到旧 FK 姿态，调试面板可直接 A/B 对照。
-      //    v9s.76：先记下踝的基准高度 —— 下面的 heel-toe 抬踝要在这个基准上加，
-      //    不能 `+=`（stretch 关闭时没人重置 ankle.position.y，会逐帧累积）。
-      const ankleBaseY = [legL.ankle.position.y, legR.ankle.position.y];
-      lastIK = applyFootIK({
-        root, pelvis, lower,
-        limbs: ikLimbs,
-        base: ikBase,
-        cfg: ikCfg,
-        grounded: c.grounded,
-        attacking,
-        // 地板兜底：锚点低于角色脚下地面时顶回去（否则 IK 会把脚钉在地里）
-        groundY: c.position?.y,
-      });
-      mark('4 ik');
-
-      // 4.05) v9s.76 heel-toe 抬踝：蹬离时前掌下压，脚尖会插进地里（实测 10.5cm）。
-      //   几何补偿 = sin(折角) × 前掌长度，只补「下压」那一侧 —— 脚跟着地时前掌上翘，
-      //   最低点是脚跟，本来就不穿地。放在 IK **之后**：IK 的锚点是踝原点（tip），
-      //   若在之前抬，IK 会把整条腿拉回去，补偿等于没写。
-      //   这是唯一一处在 IK 之后动 `ankle.position` 的层，声明表里登记为 add。
-      //    系数 1.8 不是凑数：`sin(折角) × 前掌长` 只补了「前掌绕枢轴转下去」那一段，
-      //    但蹬离相位腿本身还在往后伸（踝被步态压低），实测这一项还要再赔 0.8 倍，
-      //    才能把脚尖从「沉入 8cm」拉回「与同相位基线同量级」。
-      const HT_LIFT_GAIN = 1.8;
-      for (let i = 0; i < 2; i++) {
-        const leg = i === 0 ? legL : legR;
-        const a = leg.ball.rotation.x;
-        leg.ankle.position.y = ankleBaseY[i]
-          + (a > 0 ? Math.sin(a) * leg.toeLen * HT_LIFT_GAIN : 0);
-      }
-      mark('4.05 heel-toe lift');
-
-      // 5) v9s.33：平衡读数放在最后 —— 质点位置要读 IK 之后的真实脚位 / 手位。
-      updateBalance(c, dt);
-
-      // 5.5) v9s.54：胡子摆动。两个通道，都是**本帧差分**，与步态 / 攻击解耦：
-      //      pitch（rotation.x）= 前后：起步往后甩、急停往前栽；
-      //      roll （rotation.z）= 左右：侧移 / 转身的切向 / 手臂避让。
-      //      速度先投影到角色局部，否则「原地转身」会被当成一次纵向加速。
-      if (beardState && beardPivots.length === 3) {
-        const yaw = c.bodyYaw ?? 0;
-        const sy = Math.sin(yaw);
-        const cy = Math.cos(yaw);
-        const vx = c.velocity?.x ?? 0;
-        const vz = c.velocity?.z ?? 0;
-        const vF = vx * sy + vz * cy;     // 纵向分量（正 = 朝前）
-        const vR = vx * cy - vz * sy;     // 横向分量（正 = 朝角色右侧）
-        const h = Math.max(dt, 1e-4);
-        const aF = (vF - lastBeardF) / h;
-        const aR = (vR - lastBeardR) / h;
-        // yaw 差分必须回绕：±π 处直接相减会冒出几千 rad/s 的假转身
-        const dYaw = Math.atan2(Math.sin(yaw - lastBeardYaw), Math.cos(yaw - lastBeardYaw));
-        const yawRate = clamp(dYaw / h, -14, 14);
-        lastBeardF = vF;
-        lastBeardR = vR;
-        lastBeardYaw = yaw;
-        // 转身的切向加速度 ≈ ω × r；r 取胡子质心到颈轴的水平距离（约 0.18m）。
-        // 系数 30 是「让人真能看出来」的观测量：6 rad/s 的急转 → 稳态约 14°。
-        const spinA = yawRate * 0.18 * 30;
-        const avoid = beardAvoid();
-        // 死区：站定时 Core 仍会有毫米级的速度 / 朝向收敛，不让它们把胡子慢慢推歪
-        const ang = solveBeard(
-          beardState, dt,
-          deadzone(clamp(aF * 0.3 - avoid.pitch, -9, 9)),
-          // 横向通道的上限单列：前后摆受步态影响大，横向（尤其转身）需要更大的行程
-          // aR 取负：向右加速时胡子因惯性往**左**拖（rotation.z 正 = 下端向角色右侧）
-          deadzone(clamp(-aR * 0.5 + spinA + avoid.roll, -26, 26)),
-        );
-        for (let i = 0; i < 3; i++) {
-          beardPivots[i].rotation.x = ang.pitch[i];
-          beardPivots[i].rotation.z = ang.roll[i];
-        }
-      }
-
-      // 5.6) v9s.54：静止呼吸。只在几乎站定时叠加，幅度 2% 躯干厚度 ——
-      //      再大就成「喘」。写 scale 不写旋转：不会与脊柱拆分 / 足部 IK 抢同一根骨头。
-      if (breathOn) {
-        breathT += dt;
-        const idleW = clamp(1 - speed / 0.6, 0, 1);
-        torso.scale.z = 1 + Math.sin(breathT * 1.4) * 0.02 * idleW;
-      }
-
-      // 6) v9s.34：脊柱拆分一致性守卫。
-      //    splitSpine() 之后任何一层再把 `upper` 当总角写（少 42%）都会被这里抓到：
-      //    残差写进 spineDebug().leak，测试里断言为 0，线上调试面板也能看到。
-      if (spineOn && intendedTorso) {
-        const t = torsoTotal();
-        spineLeak = Math.max(
-          Math.abs(t.pitch - intendedTorso.x),
-          Math.abs(t.yaw - intendedTorso.y),
-          Math.abs(t.lean - intendedTorso.z),
-        );
-      } else {
-        spineLeak = 0;
-      }
-      // v9s.74：帧尾审计（探针关闭时 `probe` 为 null，这一步不存在）。
-      probe?.endFrame(ANIM_LAYERS);
+      // 落盘 + 次级：主姿态 → 世界矩阵 → 胡子 → 再落一次。对外只此一次调用。
+      driver.commit(g);
+      // v0.9.337：材质桥。排在骨骼落盘之后 —— 它是纯表现，不参与任何姿态计算；
+      // 放在这里也保证「这一帧的 fx.flash 一定是终值」（受击层早就写完了）。
+      applyMaterialFx();
     },
-    lean(): { forward: number; side: number } {
-      return { forward: leanForward, side: leanSide };
+    /**
+     * v0.9.370 · 调试开关：只留朝向 / 倾斜，屏蔽所有动作剪辑与步态摆腿。
+     *
+     * 权重用 0.12s 过渡，切的时候不会硬跳一下 —— 但**切换本身不是被检查的对象**，
+     * 静置观察才是。关掉时恢复到**进开关前**的权重而不是一律 1：这个开关要能和
+     * 「单层 A/B」叠着用，否则一进一出把别人的 0 悄悄拨成 1，归因就错了。
+     */
+    setPoseOnly(on: boolean): void {
+      if (poseOnly === on) return;
+      poseOnly = on;
+      for (const id of POSE_ONLY_MUTED) {
+        if (on) {
+          poseOnlyPrev.set(id, layers.weight(id));
+          layers.fadeTo(id, 0, 0.12);
+        } else {
+          layers.fadeTo(id, poseOnlyPrev.get(id) ?? 1, 0.18);
+        }
+      }
+      if (!on) poseOnlyPrev.clear();
+    },
+    poseOnlyEnabled(): boolean {
+      return poseOnly;
+    },
+    lean(): {
+      forward: number; side: number; worldAx: number; worldAz: number;
+      cohesion: number; upperRoll: number;
+    } {
+      return {
+        forward: motion.leanForward, side: motion.leanSide,
+        worldAx: motion.smoothAx, worldAz: motion.smoothAz,
+        // v0.9.381 · 侧倾共线度（0 = 腰上折 / 1 = 一根杆）。调 `sideCohesionSmoothing` 时看它。
+        cohesion: motion.sideCohesion,
+        // 分配结果（相对于骨盆的上身残差）。恒等式：`pelvisRoll + upperRoll = leanSide` ——
+        // `tests/anim-side-cohesion` 用它守「总倾角守恒」，比读骨骼角度精确（后者还含步态侧倾）。
+        upperRoll: frame.inertia ? frame.inertia.upperRoll : 0,
+
+      };
     },
     landing(): {
       pulse: number; remaining: number; kind: 'none' | 'land' | 'jump'; impactVy: number;
     } {
-      const pulse = pulseValue(lastNow, pulseStart, pulseDuration, pulseStrength, pulseCompress);
-      const remaining = pulseDuration > 0
-        ? Math.max(0, pulseDuration - Math.max(0, lastNow - pulseStart))
+      const pulse = pulseValue(clock.lastNow, pulseS.pulseStart, pulseS.pulseDuration, pulseS.pulseStrength, pulseS.pulseCompress);
+      const remaining = pulseS.pulseDuration > 0
+        ? Math.max(0, pulseS.pulseDuration - Math.max(0, clock.lastNow - pulseS.pulseStart))
         : 0;
       return {
         pulse,
         remaining,
-        kind: pulse > 0 ? pulseKind : 'none',
-        impactVy: lastImpactVy,
+        kind: pulse > 0 ? pulseS.pulseKind : 'none',
+        impactVy: pulseS.lastImpactVy,
       };
     },
     hurt(): HurtPose {
       return lastHurtPose;
     },
     ik(): IKDiagnostics {
-      return lastIK;
+      return footStage.state.lastIK;
     },
     stretch(): StretchPose & { impact: number } {
-      return { ...lastStretch, impact: impactPulse };
+      return { ...overlayS.stretch, impact: overlayS.impactPulse };
     },
     gripDebug() {
-      return { ...lastGrip };
+      return { ...handS.lastGrip };
+    },
+    /**
+     * v0.9.394：手动给腕部一个旋前角（绕**前臂长轴**，正 = 右手旋内）。
+     *
+     * 只给调试 / 测试用 —— 正常流程里 `wristSpin` 恒 0（通道已开、驱动未接）。
+     * 用途是实机上拨一个角度，直接看「手掌转了，武器跟不跟」——
+     * 这是判断 `endTwist` 能否取代 `bladeTwist` 所需的那个观感对照。
+     */
+    setWristSpin(rad: number) {
+      handS.wristSpin = Number.isFinite(rad) ? rad : 0;
+    },
+    setGripTilt(rad: number) {
+      gripDbg.tilt = Number.isFinite(rad) ? rad : 0;
     },
     weaponDebug() {
-      return { wristPitch, wristTwist };
+      // v9s.171：tipLagDeg = 本帧末端滞后角（度），验收「挥起来剑尖是否真的慢半拍」
+      // v9s.218：smearLen = 本帧刀身背风面最大拉伸量（m），验收「漫画速度拖影是否抹开」
+      return {
+        wristPitch: handS.wristPitch, wristTwist: handS.wristTwist,
+        tipLagDeg: tipLagS.deg, smearLen: smear.len(),
+      };
+    },
+    /**
+     * v0.9.394：腕第 3 轴（绕前臂长轴）的当前值。
+     *
+     * 单独一支而不是塞进 `weaponDebug`：那一支是**行为读数**（逐帧对拍用），
+     * 多一个字段就会让 golden 的 hash 变，而这一轴目前恒 0、跟姿态无关。
+     */
+    wristSpinDebug() {
+      return handS.wristSpin;
+    },
+    /**
+     * v0.9.397：主手挂点「链俯仰」的口径对照（诊断，不进 golden）。
+     *
+     * `e` 是剪辑要的仰角，`chainOld` / `chainNew` 是两种口径的补偿量，
+     * `actual` 是从 `readBlade` 现量的剑身世界仰角。**误差 = actual − e**：
+     * 这一支存在的唯一目的就是看切换 `mode` 前后这个误差怎么变。
+     */
+    bladeSolveDebug() {
+      const cw = weaponS.currentWeapon;
+      const blade = cw ? readBlade(parts[cw].right) : null;
+      if (blade) {
+        const dx = blade.tip.x - blade.base.x;
+        const dy = blade.tip.y - blade.base.y;
+        const dz = blade.tip.z - blade.base.z;
+        bladeSolveDbg.actual = Math.atan2(dy, Math.hypot(dx, dz));
+      }
+      return { ...bladeSolveDbg };
+    },
+    /** v0.9.397：切换链俯仰口径（量完再定默认值，见 `bladeSolveDbg`）。 */
+    setBladeSolveMode(m: 'euler' | 'quad') {
+      bladeSolveDbg.mode = m === 'quad' ? 'quad' : 'euler';
     },
     setClipT(t: number | null) {
-      clipLabT = t === null || !Number.isFinite(t) ? null : Math.max(0, Math.min(1, t));
+      swingS.clipLabT = t === null || !Number.isFinite(t) ? null : Math.max(0, Math.min(1, t));
+    },
+    /**
+     * v9s.93：收纳状态诊断。
+     *
+     * 返回 `w`（0 在手 / 1 挂上）与武器原点在角色局部坐标里的实际位置 ——
+     * 「配置写了但看起来没动」时先看这两项：`w` 不动 = 接敌判定没变；
+     * `w` 变了而 local 仍停在手边 = 插值写错了父链。
+     */
+    sheathDebug() {
+      const id = weaponS.currentWeapon;
+      const local = { x: 0, y: 0, z: 0 };
+      let gap = 0;
+      if (id) {
+        const p = new THREE.Vector3();
+        parts[id].right.getWorldPosition(p);
+        // v9s.94：手到握点的世界距离。抓握 IK 生效时应该贴着 0；
+        // 报 0 之外的值 = 够不到（臂展夹住）或 IK 根本没跑。
+        const handP = armL.hand.getWorldPosition(new THREE.Vector3());
+        gap = handP.distanceTo(p);
+        root.worldToLocal(p);
+        local.x = p.x;
+        local.y = p.y;
+        local.z = p.z;
+      }
+      return {
+        enabled: !!sheathCfg?.enabled,
+        w: sheathS.sheathW,
+        // v9s.94：任一侧有锚点即算「可收纳」—— 弓只给左手挂了点（右手是箭），
+        // 旧版只看 right，弓会报 false，排查时容易误判成「没接上」。
+        hasAnchor: !!(id && (sheathAnchors[id]?.right || sheathAnchors[id]?.left)),
+        grab: sheathS.sheathGrabW,
+        gap,
+        sway: { pitch: swayDbg.pitch, roll: swayDbg.roll, w: swayDbg.w },
+        local,
+      };
     },
     stanceDebug() {
-      const offR = stanceCfgNow?.armR;
-      const offL = stanceCfgNow?.armL;
-      const k = stanceCfgNow ? stanceWeight : 0;
+      const offL = weaponS.stanceCfgNow?.armL;
+      const offR = weaponS.stanceCfgNow?.armR;
+      // v9s.93：报**实际生效**的权重（含接敌系数）—— 武器收在背上时 stance 贡献为 0，
+      // 读数若还报 1，外部用例就会以为姿态生效了。
+      const k = weaponS.stanceEffW;
       return {
-        weapon: (currentWeapon ?? 'sword-shield') as WeaponId,
+        weapon: (weaponS.currentWeapon ?? 'sword-shield') as WeaponId,
         weight: k,
-        armL: {
-          pitch: (offL?.pitch ?? 0) * k,
-          yaw: (offL?.yaw ?? 0) * k,
-          roll: (offL?.roll ?? 0) * k,
-          elbow: (offL?.elbow ?? 0) * k,
-        },
         armR: {
           pitch: (offR?.pitch ?? 0) * k,
           yaw: (offR?.yaw ?? 0) * k,
           roll: (offR?.roll ?? 0) * k,
           elbow: (offR?.elbow ?? 0) * k,
         },
-        torsoYaw: (stanceCfgNow?.torsoYaw ?? 0) * k,
-        torsoPitch: (stanceCfgNow?.torsoPitch ?? 0) * k,
-        bladePitchDeg: (stancePitch * 180) / Math.PI,
-        bladePitchOffDeg: (stancePitchOff * 180) / Math.PI,
-        armSwing: stanceCfgNow?.armSwing ?? 1,
+        armL: {
+          pitch: (offL?.pitch ?? 0) * k,
+          yaw: (offL?.yaw ?? 0) * k,
+          roll: (offL?.roll ?? 0) * k,
+          elbow: (offL?.elbow ?? 0) * k,
+        },
+        torsoYaw: (weaponS.stanceCfgNow?.torsoYaw ?? 0) * k,
+        torsoPitch: (weaponS.stanceCfgNow?.torsoPitch ?? 0) * k,
+        bladePitchDeg: (weaponS.stancePitch * 180) / Math.PI,
+        bladePitchOffDeg: (weaponS.stancePitchOff * 180) / Math.PI,
+        armSwing: weaponS.stanceCfgNow?.armSwing ?? 1,
       };
     },
+    /**
+     * 手的地面约束读数（`rig/hand-floor.ts`）。
+     *
+     * `lift*` 是「为了不穿地，手被抬了多少米」，`lowest*` 是修正前的最低点。
+     * 蛙人待机 / 下劈时这几个数非零是**设计内**的，标准体型应当恒为 0 ——
+     * 那条「标准体型一次都不触发」由 `tests/hand-floor.test.ts` 钉住。
+     */
+    handFloorDebug() { return { ...spineStage.state.handFloorDbg }; },
     swingDebug() {
-      const p = swingPose;
+      const p = swingS.swingPose;
       return {
-        seg: swingSeg,
+        seg: swingS.swingSeg,
         kind: p?.kind ?? 'right-left',
         lead: p?.lead ?? 'R',
         yaw: p?.yaw ?? 0,
         rootYaw: p?.rootYaw ?? 0,
         spinYaw: p?.spinYaw ?? 0,
-        rootTurn: lastRootTurn,
+        rootTurn: swingS.lastRootTurn,
         pitch: p?.pitch ?? 0,
         roll: p?.roll ?? 0,
         strike: p?.strike ?? 0,
-        poseW: combatPoseW,
+        poseW: combatS.combatPoseW,
         bladeTwist: p?.bladeTwist ?? 0,
         bladeTwistOff: p?.bladeTwistOff ?? 0,
         bladeYaw: p?.bladeYaw ?? 0,
         bladeYawOff: p?.bladeYawOff ?? 0,
-        shoulderL: { x: lastShoulder.lx, y: lastShoulder.ly, z: lastShoulder.lz },
-        shoulderR: { x: lastShoulder.rx, y: lastShoulder.ry, z: lastShoulder.rz },
+        shoulderR: { x: swingS.lastShoulder.lx, y: swingS.lastShoulder.ly, z: swingS.lastShoulder.lz },
+        shoulderL: { x: swingS.lastShoulder.rx, y: swingS.lastShoulder.ry, z: swingS.lastShoulder.rz },
+        linkKind: linkS.linkDbgKind,
+        linkT: linkS.linkDbgT,
+        linkW: linkS.linkDbgW,
+        linkBladePitch: linkS.linkDbgBladePitch,
+        blade: linkS.bladeDbg,
       };
     },
     idleStance(): { weight: number; frontLeft: boolean; sink: number; shift: number } {
       return {
-        weight: idleStanceW, frontLeft: idleFrontLeft,
-        sink: idleSink, shift: idleShift,
+        weight: postureS.idleW, frontLeft: !postureS.leadRight,
+        sink: postureS.sink, shift: postureS.shift,
       };
     },
     attackBlend(): number {
-      return attackBlend;
+      return combatS.attackBlend;
     },
     attackWeights(): {
       gaitScale: number; attackLegWeight: number; driveSpeed: number; stridePhase: number;
@@ -3713,19 +3817,22 @@ export function createVoxelRig(
       strideBase: number; stepIndex: number;
     } {
       return {
-        gaitScale: lastGaitScale,
-        attackLegWeight,
-        driveSpeed: lastDrive.speed,
-        stridePhase: lastDrive.phase,
-        strideBase: attackPhaseBase,
-        stepIndex: attackStepIndex,
+        gaitScale: combatS.lastGaitScale,
+        attackLegWeight: combatS.attackLegWeight,
+        driveSpeed: driveS.lastDrive.speed,
+        stridePhase: driveS.lastDrive.phase,
+        strideBase: gaitAsmS.attackPhaseBase,
+        stepIndex: gaitAsmS.attackStepIndex,
       };
     },
     hipYaw(): number {
-      return hipYaw;
+      return motion.hipYaw;
     },
     torsoTotal() {
       return torsoTotal();
+    },
+    speedPostureDebug() {
+      return { ...spineS.lastSpeedPosture };
     },
     postureDebug() {
       if (!posture) return null;
@@ -3740,8 +3847,8 @@ export function createVoxelRig(
       pelvis.getWorldPosition(hip).applyMatrix4(inv);
       headPivot.getWorldPosition(head).applyMatrix4(inv);
       head.y += HS / 2;   // 枢轴在颈根，加半个头才是「头的中心」
-      legL.tip.getWorldPosition(fl).applyMatrix4(inv);
-      legR.tip.getWorldPosition(fr).applyMatrix4(inv);
+      legR.tip.getWorldPosition(fl).applyMatrix4(inv);
+      legL.tip.getWorldPosition(fr).applyMatrix4(inv);
       dl.copy(fl).sub(hip);
       dr.copy(fr).sub(hip);
       // 头部子树的最低点：判断「前倾到头什么时候啃地」只看这一个数。
@@ -3756,8 +3863,10 @@ export function createVoxelRig(
       });
       return {
         enabled: true,
-        pitch: postureAppliedPitch,
-        waist: postureAppliedWaist,
+        // 报**实际生效**的体态角（零点 + 本层增量），不是「本层加了什么」：
+        // 换个性之后再问「这个角色现在前倾多少」答案应该只有一个。
+        pitch: torsoBasePitch + spineS.postureAppliedPitch,
+        waist: spineS.postureAppliedWaist,
         hipY: hip.y,
         headY: head.y,
         headZ: head.z,
@@ -3775,8 +3884,8 @@ export function createVoxelRig(
         })(),
         footY: Math.min(fl.y, fr.y),
         // 两骨 IK 的可达上限 = legLength：>1 即脚被拉离地面
-        reachL: dl.length() / Math.max(1e-6, legLen),
-        reachR: dr.length() / Math.max(1e-6, legLen),
+        reachR: dl.length() / Math.max(1e-6, legLen),
+        reachL: dr.length() / Math.max(1e-6, legLen),
         headLowY,
       };
     },
@@ -3795,39 +3904,327 @@ export function createVoxelRig(
         totalYaw: t.yaw,
         totalPitch: t.pitch,
         totalLean: t.lean,
-        neckPitch: headPivot.rotation.x,
+        // 直接读**来源标量**：关节里只有朝向，俯仰不是它的一个「分量」。
+        // 读分解值（`headPivot.rotation.x`）会在 |yaw| 大时选到另一支，且随合成顺序漂。
+        neckPitch: spineS.headPitch,
         /** v9s.34：帧尾一致性残差（应恒为 0；非 0 = 有人在 split 之后把 upper 当总角写） */
-        leak: spineLeak,
+        leak: spineS.spineLeak,
+        /**
+         * 动画层的**意图**（容器里的总角），与上面三个 `total*`（各段之和的落地值）对账。
+         *
+         * 两者恒等是设计约束：不等就说明有一段没落地（或被别的代码改过）。
+         * 以前没有这一项，只能靠 `leak` 一个标量说「有地方不对」，看不出是谁。
+         */
+        intent: {
+          x: torsoPose.x, y: torsoPose.y, z: torsoPose.z, waist: torsoPose.waist,
+        },
+        /**
+         * 来源账本：本帧每一笔躯干写入的贡献（`addTorso` / `setTorsoYaw` / `setTorsoWaist`）。
+         *
+         * 只有 `torsoPose.trace` 打开时才有内容（探针打开会顺带打开它）。
+         * 未打开时返回**空数组而非 null**：面板要能区分「没人写」和「账本没开」，否则
+         * 一条空的来源列表会被读成「这一帧躯干没动」。
+         *
+         * 它与 `intent` 的关系：`intent` 是**结果**（总角多少），`trace` 是**分账**
+         * （谁贡献了几度）。两者对不上（`Σby.x ≠ intent.x`）说明有写入点绕过了
+         * `addTorso` —— 那正是 `patch-audit` 第 6 问「说值还是补值」的自动化版本。
+         */
+        trace: torsoPose.trace ? torsoPose.by.map((e) => ({ ...e })) : [],
       };
     },
     balanceDebug() {
-      return lastBalance
-        ? { ...lastBalance, shift: balanceShift, latDeficit: lastLatDeficit, lateralFf: lastLateralFf }
+      return balanceS.lastBalance
+        ? { ...balanceS.lastBalance, shift: balanceS.balanceShift, latDeficit: balanceS.lastLatDeficit, lateralFf: lastLateralFf }
         : null;
+    },
+    /**
+     * v0.9.305 · 逐脚落脚点快照（索引 0 = 右、1 = 左）。
+     *
+     * 故意**不塞进 `gaitDebug()`**：那个对象是逐帧对拍的读数哈希，加字段会让
+     * 两个 safety net 的 golden 全部重录 —— 而这次加的是纯诊断，行为一位没动。
+     */
+    footDebug() {
+      return footStage.state.lastFootDbg;
+    },
+    /**
+     * v0.9.393 · 三条链的统一投影（诊断，不进 golden）。
+     *
+     * 见 `pose-frames.ts` 模块注释。这里只负责「挑对节点」：
+     *
+     * | 链 | frame | root | joint | end |
+     * |---|---|---|---|---|
+     * | 手 | `chest` | `shoulder` | `elbow` | `hand` |
+     * | 腿 | `pelvis` | `hip` | `knee` | `ankle` |
+     * | 躯干 | `root`（模型空间） | `pelvis` | 脊柱中段 | `chest` |
+     *
+     * 手臂用 `chest` 而不是 `clavicle`：作者写「手伸到胸前 30cm」时，那个「胸前」
+     * 是胸口空间，不是锁骨空间。锁骨自己的耸肩 / 前送算进 `dir` 的变化里。
+     *
+     * 腿用 `pelvis` 而不是 `lower`：`lower` 只承担下盘偏航，用它会把这个偏航从
+     * `dir` 里减掉，而「脚相对胯的方向」本来就该含下盘朝向。
+     *
+     * 躯干用模型空间：胸口相对骨盆的朝向，与身体朝向无关。
+     *
+     * 骨长取 `segLen × boneU/boneL.scale.y` —— 拉伸（`applyStretchPose`）会改骨长，
+     * 用构造值当分母会让 `reach` 在拉伸段系统性偏移。
+     */
+    chainFramesDebug() {
+      commitPose();
+      root.updateWorldMatrix(true, true);
+      /**
+       * `lenU/lenL` 取**关节的构造 `position.y`**，不用 `limb.segLen`。
+       *
+       * v0.9.393 实测：标准体型 `armLength = 0.42` → `segLen = 0.21`，但实际
+       * `elbow.position.y = hand.position.y = −0.1726`（两段共 0.3452）。两者差 21.7%，
+       * 用 `segLen` 当分母会让 `reach` 系统性偏高同倍数（探针第一版手臂 reach p95
+       * 1.362，其中 1.217 倍是这条误差，真实拉伸只有 1.16 —— 正好等于 `swingArm`）。
+       * `position.y` 是构造值、逐帧不改（骨长只走 `scale.y`，见 `Limb.boneU`），所以可靠。
+       */
+      const chainOf = (
+        limb: Limb, frame: 'chest' | 'pelvis', end: THREE.Object3D, frameNode: THREE.Object3D,
+        poleRef: THREE.Vector3,
+      ) => projectChain({
+        frame, frameNode, root: limb.root, joint: limb.joint, end,
+        lenU: Math.abs(limb.joint.position.y),
+        lenL: Math.abs(end.position.y),
+        stretchU: limb.boneU.scale.y, stretchL: limb.boneL.scale.y,
+        poleRef,
+      });
+      /**
+       * `poleAngle` 的 0 度基准按链分开给 —— 这是**解剖事实**，不是配置口味：
+       *
+       * - **肘凸向后**（前臂向前折）→ `poleRef = −Z`（角色身后）；
+       * - **膝凸向前**（小腿向后折）→ `poleRef = +Z`（角色身前）。
+       *
+       * 用同一个基准的话，腿的 `poleAngle` 会恒在 ±180° 附近跳变，读数毫无信息量
+       * （v0.9.393 探针第一版就是这样：腿 p50 −174°、p95 179.9°）。
+       * 这也又一次说明「三条链的同一个数字不可直接互比」——`poleAngle` 连零点是各算各的。
+       */
+      const POLE_REF_ELBOW = new THREE.Vector3(0, 0, -1);
+      const POLE_REF_KNEE = new THREE.Vector3(0, 0, 1);
+      /**
+       * 脊柱的**真实弧长**：各段 `position` 的模长之和。
+       *
+       * 不能用 `|position.y|` —— 那只在「每段都竖直」时成立。`pelvisBack` /
+       * `torsoShift` 会给段加横向偏移，此时 `|y|` 之和小于实际弧长，而 `reach = dist / span`
+       * 会被算大（v0.9.396 之前的躯干 reach 一度读到 1.083，比「伸直」还大）。
+       */
+      const torsoSpan = Math.max(
+        0.05,
+        spineJoints.reduce((s, j) => s + j.position.length(), 0) || 0.05,
+      );
+      const torsoJoint = spineJoints[Math.max(0, Math.floor((spineJoints.length - 1) / 2))];
+      return {
+        armR: chainOf(armR, 'chest', armR.hand, chest, POLE_REF_ELBOW),
+        armL: chainOf(armL, 'chest', armL.hand, chest, POLE_REF_ELBOW),
+        legR: chainOf(legR, 'pelvis', legR.ankle, pelvis, POLE_REF_KNEE),
+        legL: chainOf(legL, 'pelvis', legL.ankle, pelvis, POLE_REF_KNEE),
+        torso: projectChain({
+          frame: 'model', frameNode: root, root: pelvis, joint: torsoJoint, end: chest,
+          lenU: torsoSpan / 2, lenL: torsoSpan / 2, boneAxis: CHAIN_UP,
+          segments: spineJoints.length,
+        }),
+      };
+    },
+    /**
+     * v0.9.388 · 「脚目标这一帧动了多少」+ 本帧的接管形态（诊断，不进 golden）。
+     *
+     * 与 `footDebug()` 分开而不是塞进去：那一份是逐脚快照、被几个测试整对象断言，
+     * 加字段等于改契约。这里要回答的是另一个问题 —— **A3 的判定准不准**：
+     * `turn && delta≈0`（降了权、脚其实没挪）与 `stopping && delta 大`（满权、
+     * 目标却在跑）都是误判，量出来才知道该不该把三变体换成按 delta 判。
+     */
+    footTargetDebug() {
+      const s = footStage.state;
+      return {
+        delta: [s.ikTargetDelta[0], s.ikTargetDelta[1]],
+        footX: [s.footAfterIk[0].x, s.footAfterIk[1].x],
+        footZ: [s.footAfterIk[0].z, s.footAfterIk[1].z],
+        fresh: s.footAfterIkFresh,
+        owner: s.lastFootOwner,
+        turn: s.lastTfActive,
+        stopping: s.lastPlantStopping,
+        weight: s.lastPlantW,
+        weights: [s.lastPlantWR, s.lastPlantWL],
+      };
+    },
+    /**
+     * v0.9.374 · 「脚离地多少」这条链上的四个数，一次量全（诊断用，不进 golden）。
+     *
+     * `footMinY` 只回答「脚底离地多少」，回答不了「是谁抬的」。这条链是：
+     *   基准 FK 脚位（踝） → 地板兜底把锚点顶到 `groundY` → 落脚点水平改写
+     *   → 可达性收缩 → 两骨解算 → 真实踝位 → 脚底 = 踝 − 鞋厚
+     * 逐段各取一个数，浮空就能落到具体某一段上，不用再逐个假设去 A/B。
+     *
+     * `tipY` 是踝（`leg.tip`）的世界 y；`anchorY` 是 IK 的目标 y（`footDebug()` 里）；
+     * `hipY` 是髋关节世界 y。`groundY` 由调用方（平地 0）决定，这里不猜。
+     */
+    legHeightDebug() {
+      commitPose();
+      root.updateWorldMatrix(true, true);
+      const tipR = legR.tip.getWorldPosition(new THREE.Vector3());
+      const tipL = legL.tip.getWorldPosition(new THREE.Vector3());
+      const hipR = legR.root.getWorldPosition(new THREE.Vector3());
+      const hipL = legL.root.getWorldPosition(new THREE.Vector3());
+      const fm = footMinY();
+      const d = footStage.state.lastFootDbg;
+      return {
+        tipYR: tipR.y, tipYL: tipL.y,
+        hipYR: hipR.y, hipYL: hipL.y,
+        footMinYR: fm.footMinYR, footMinYL: fm.footMinYL,
+        anchorYR: d[0].anchorY, anchorYL: d[1].anchorY,
+        /**
+         * IK 的**输入**与**输出**脚位（踝世界 y）。两个数一起看才知道是谁抬的：
+         * `fkY` 是基准变换下的 FK 脚位（喂给解算器的目标高度），`ikY` 是解算之后
+         * 落到骨骼上的真实高度。两者不同 → 解算没送到；`fkY` 本身就高 → 腿角 / 骨盆
+         * 的问题，跟 IK 无关。
+         */
+        fkYR: footStage.state.footFk[0].y, fkYL: footStage.state.footFk[1].y,
+        ikYR: footStage.state.footAfterIk[0].y, ikYL: footStage.state.footAfterIk[1].y,
+        // 收步抬脚：`settleU` 是进度，`targetY` 是加在 FK 脚高上的偏移（正 = 抬）
+        settleUR: d[0].settleU, settleUL: d[1].settleU,
+        targetYR: d[0].targetY, targetYL: d[1].targetY,
+        // 真实链长（不是构造常量）：上段骨节点 position.y 就是本帧的段长
+        legLen: -legR.joint.position.y * 2,
+      };
+    },
+    /**
+     * v0.9.379 · 影子相位的诊断出口。
+     *
+     * 故意**不并进 `gaitDebug()`**：那个对象是逐帧对拍的读数哈希，加一个字段会让
+     * 四份 golden 全部重录，而这一路现在还不参与任何姿态。
+     *
+     * 读法：`devFrames` / `devMax` 是「影子与 Core 不同」的累计。稳态段（直走 / 后退 /
+     * 侧移 / 攻击）应当恒 0；起步 0.12s 与停步重置会有偏差，那正是接管时要一起搬的两条。
+     */
+    phaseDebug() {
+      return { ...lowerStage.phaseDebug(), core: lastCorePhase };
     },
     gaitDebug() {
       return {
-        stopT, hipYaw, chestYaw,
-        speed: prevSpeed,   // update 末尾已刷新为本帧速度，供线上验收低速巡航
-        gaitSpeed: lastGaitSpeed,
-        stopStep: lastStopStep, stopShift: lastStopShift, stopDip: lastStopDip,
+        stopT: stopS.stopT, hipYaw: motion.hipYaw, chestYaw: spineS.chestYaw,
+        chassisOff: motion.chassisOff, chassisHeld: motion.chassisHeld,
+        speed: stopS.prevSpeed,   // update 末尾已刷新为本帧速度，供线上验收低速巡航
+        gaitSpeed: stopS.lastGaitSpeed,
+        stopStep: stopS.lastStopStep, stopShift: stopS.lastStopShift, stopDip: stopS.lastStopDip,
         /** v9s：停步偏差淡出系数（1=未消化，0=已归零）/ 原地转身踏步脉冲 */
-        stopYawFade: lastStopYawFade, turnStep: lastTurnStep,
+        stopYawFade: stopS.lastStopYawFade, turnStep: motion.lastTurnStep,
         /** v9s.33：腿部被真实步态接管的比例（0 = 攻击姿态，1 = 完全真实步态） */
-        legTakeover: legTakeoverSm,
-        legLPitch: lastLegs.lp, legLRoll: lastLegs.lr,
-        legRPitch: lastLegs.rp, legRRoll: lastLegs.rr,
-        phase: lastDrive.phase,
-        dirF: dirDriveF, dirR: dirDriveR,
-        hipYawTarget: lastHipYawTarget, spin: spinBlend,
+        legTakeover: combatS.legTakeoverSm,
+        legRPitch: driveS.lastLegs.lp, legRRoll: driveS.lastLegs.lr,
+        legLPitch: driveS.lastLegs.rp, legLRoll: driveS.lastLegs.rr,
+        phase: driveS.lastDrive.phase,
+        dirF: driveS.dirDriveF, dirR: driveS.dirDriveR,
+        hipYawTarget: motion.lastHipYawTarget, spin: motion.spinBlend,
         /** v9s.55：待机斜跨站姿（权重 / 前脚是否左 / 下沉 / 重心侧移） */
-        idleW: idleStanceW, idleFrontLeft, idleSink, idleShift, idleHipYaw,
-        ballL: legL.ball.rotation.x, ballR: legR.ball.rotation.x,
+        idleW: postureS.idleW, idleFrontLeft: !postureS.leadRight,
+        idleSink: postureS.sink, idleShift: postureS.shift, idleHipYaw: postureS.hipYaw,
+        ballR: legR.ball.rotation.x, ballL: legL.ball.rotation.x,
+        /** v9s.155：落脚 IK 本帧把锚点水平挪了多远（m，0 = 没接管） */
+        footPlant: footStage.state.lastPlantActive,
+        footOwner: footStage.state.lastFootOwner,
+        footContested: footStage.state.lastFootContested,
+        /**
+         * 定地意图（语义层，`FootMode`）。与下面的 `footPlant` / `turnFeet` 并排看：
+         * 「动画层说该定地」与「IK 真的在钉」是两件事，差在哪就是欠的账。
+         */
+        footModes: [framePose.footModes[0], framePose.footModes[1]],
+        footStop: footStage.state.lastPlantStopping,
+        footPlantW: footStage.state.lastPlantW,
+        plantWR: footStage.state.lastPlantWR, plantWL: footStage.state.lastPlantWL,
+        footSlip: footStage.state.lastPlantSlip, footSlipMax: footStage.state.lastPlantSlipMax,
+        spNow: footStage.state.lastSpNow,
+        footPlantShift: footStage.state.lastIK.swingDeg,
+        /** v9s.155：IK 层读数（接管期间的残差 / 目标被夹取的腿数） */
+        ikActive: footStage.state.lastIK.active, ikWeight: footStage.state.lastIK.weight,
+        ikClamped: footStage.state.lastIK.clamped, ikErr: footStage.state.lastIK.maxError,
+        /** v9s.x：锚点被可达性收缩拉回多少（m）—— 有腿够不着落点时就读它 */
+        ikOverReach: footStage.state.lastIK.overReach,
+        /** v9s.x：骨盆为「脚够不着」让出的高度（m），0 = 没让（`pelvisDropM` 关或够得着） */
+        ikPelvisDrop: footStage.state.lastIK.pelvisDrop,
+        /** A8：本帧的下沉额度（m）—— 0 表示姿态层已沉满，不是「IK 没跑」 */
+        ikDropBudget: footStage.state.lastIK.pelvisDropBudget,
+        /** v9s.x：上一帧落脚目标的世界水平坐标 [x, z] —— 与 `footSlip` 一起看「目标瞬变」 */
+        footTargetR: footStage.state.lastPlantTarget[0],
+        footTargetL: footStage.state.lastPlantTarget[1],
+        /** v0.9.297：锚点离髋多远（腿长倍数）。> 1 就是「钉不住还在声明钉住」。 */
+        plantReachR: footStage.state.lastPlantReach[0],
+        plantReachL: footStage.state.lastPlantReach[1],
+        /** v0.9.302：这只脚这一帧在「起步跨步」里（停稳后重新起步时的主动迈步） */
+        footStepOutR: footStage.state.lastPlantStepOut[0],
+        footStepOutL: footStage.state.lastPlantStepOut[1],
+        /** v0.9.303：这一步的相位（rad）与步幅（m，一个完整周期 = 两步的距离） */
+        plantPhase: footStage.state.lastPlantPhase,
+        plantStride: footStage.state.lastPlantStride,
+        /** 接触状态机（影子观测）：几何反解的相位 vs `phase`（Core 按里程推的） */
+        contactPhase: contactS.phase,
+        contactStance: contactS.stance,
+        contactOff: contactS.stanceOff,
+        contactSteps: contactS.steps,
+        contactReach: contactS.reach,
+        contactFwdM: contactS.fwdM,
+        contactRaw: contactS.raw,
+        /**
+         * v0.9.299：下盘所有权（影子）。
+         *
+         * `lowerOwner` 是状态机算的；`lowerObserved` 是从现有权重反推的「此刻实际谁在管」。
+         * 两者分歧的帧数才是有用的数 —— `start` 反推不出来（现状没这个态），所以它在
+         * `start` 期间的「分歧」是预期的，不是 bug。`lowerRejected` 恒 0 才是对的
+         * （它数的是非法边 / 防抖拦截）。
+         */
+        lowerOwner: lowerOwnerS.owner,
+        /**
+         * v0.9.301 · 起步窗口：`inStart` = 静止 → 有速度的前 0.5s；
+         * `startGain` = 这一帧给 IK 的权重增益（0 表示完全不开 IK，1 表示正常）。
+         * 与 `ikWeight` 并排看：两者差的就是这个窗口压掉的那部分。
+         */
+        inStart: motion.startWin.inStart,
+        startGain: motion.startWin.gain,
+        lowerObserved: observedLowerOwner(
+          { grounded: stopSettleIn.grounded, speed: stopS.prevSpeed, moveSpeed },
+          stopS.stopT, postureS.idleW,
+        ),
+        lowerTransitions: lowerOwnerS.transitions,
+        lowerRejected: lowerOwnerS.rejected,
+        /** 本次停步「时间出口已到、脚还没站住」的时长（s）—— 几何出口比时间出口晚多少 */
+        lowerStuckSec: lowerOwnerS.lastStuckSec,
+        /**
+         * v0.9.299：骨盆下沉账本（只记账不合并）。`sinkSum` 是四源之和，`sinkPeak` 是
+         * 最大单源；两者差得多就说明有重叠帧。判据还没定，先看分布。
+         */
+        sinkSum: sinkL.sumM(),
+        sinkPeak: sinkL.peakM(),
+        sinkPeakSrc: sinkL.peakSrc(),
+        sinkSources: sinkL.count(),
+        sinkOverlap: sinkL.overlapping(),
+        sinkOf: { ...sinkL.amounts() },
+        turnFeet: !!footStage.state.lastTurnFeet,
+        turnFeetErr: footStage.state.lastTurnFeet
+          ? [footStage.state.lastTurnFeet.err[0] * 180 / Math.PI, footStage.state.lastTurnFeet.err[1] * 180 / Math.PI]
+          : [0, 0],
+        turnFeetSwing: footStage.state.lastTurnFeet?.swing ?? -1,
+        turnFeetStep: footStage.state.lastTurnFeet?.stepped ?? 0,
+        turnFeetClamped: footStage.state.lastTurnFeet?.clamped ?? 0,
+        turnFeetDeferred: turnFeet.deferred,
+        turnFeetShift: footStage.state.lastTurnFeet?.shift ?? 0,
+        turnFeetSink: footStage.state.lastTurnFeet?.sink ?? 0,
+        turnFeetKnee: [footStage.state.lastKneeYaw[0] * 180 / Math.PI, footStage.state.lastKneeYaw[1] * 180 / Math.PI],
         ...footMinY(),
       };
     },
+    setAnimStages: (v: boolean) => { stages.setEnabled(v); },
+    animStageReport: () => stages.report(),
+    animStagePoseAt: (id: string) => stages.poseAt(id),
+    soloAnimStage: (id: string | null) => { stages.solo(id); },
+    restoreAnimStage: (id: string) => {
+      // 快照记的节点是姿态缓冲的句柄（`probeNodes` 拿到的就是代理），
+      // 所以 restore 写进的是缓冲 —— 立刻提交一次，外面读真实节点才看得见。
+      const ok = stages.restore(id);
+      if (ok) commitPose();
+      return ok;
+    },
     gaitYaw(): number {
-      return lastGaitYaw;
+      return motion.lastGaitYaw;
     },
     arrowDirection(): { x: number; y: number; z: number } {
       arrowModel.updateWorldMatrix(true, false);
@@ -3840,14 +4237,51 @@ export function createVoxelRig(
       return { x: x / len, y: y / len, z: z / len };
     },
     weaponBlade() {
-      if (!currentWeapon) return null;
-      return readBlade(parts[currentWeapon].right);
+      if (!weaponS.currentWeapon) return null;
+      return readBlade(parts[weaponS.currentWeapon].right);
     },
     bladesWorld() {
-      if (!currentWeapon) return { right: null, left: null };
+      if (!weaponS.currentWeapon) return { right: null, left: null };
       return {
-        right: readBlade(parts[currentWeapon].right),
-        left: readBlade(parts[currentWeapon].left),
+        right: readBlade(parts[weaponS.currentWeapon].right),
+        left: readBlade(parts[weaponS.currentWeapon].left),
+      };
+    },
+    shieldWorld() {
+      const cw = weaponS.currentWeapon;
+      if (!cw || !shieldWeaponSet.has(cw)) return null;   // v9s.169：由配置声明，不写死武器 id
+      const g = parts[cw].left;
+      if (!g || !g.visible) return null;
+      g.updateWorldMatrix(true, false);
+      const p = new THREE.Vector3().setFromMatrixPosition(g.matrixWorld);
+      // 盾板在模型局部是 XY 平面 + 法线沿 +Z（见 rig-parts.makeShield），
+      // 所以把局部 +Z 转到世界就是「盾面正对的方向」。
+      const n = new THREE.Vector3(0, 0, 1).transformDirection(g.matrixWorld).normalize();
+      const u = new THREE.Vector3(0, 1, 0).transformDirection(g.matrixWorld).normalize();
+      // v9s.170：矩阵没算好（NaN / 零缩放）时明确返回 null，不把脏数据当读数。
+      // 旧版会把 NaN 一路传给验收脚本，读出来像「盾面朝向 0°」，比报错更难查
+      // （clipLab.preview 在无头 harness 下就踩过这个）。
+      const fin = (v: THREE.Vector3): boolean =>
+        Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
+      if (!fin(p) || !fin(n) || !fin(u)) return null;
+      // yaw 减角色朝向 → 0 表示盾面正对角色前方；正 = 偏向角色右侧。
+      const yawAbs = Math.atan2(n.x, n.z);
+      const rel = yawAbs - swingS.lastRootTurn;
+      const yawRel = Math.atan2(Math.sin(rel), Math.cos(rel));
+      return {
+        pos: { x: p.x, y: p.y, z: p.z },
+        normal: { x: n.x, y: n.y, z: n.z },
+        // v9s.169：盾板上轴（局部 +Y → 世界）。此前盾板被钉成「上轴 = 世界上」，
+        // 有了 shieldRoll 之后要能读出它到底歪没歪。
+        up: { x: u.x, y: u.y, z: u.z },
+        pitchDeg: (Math.asin(clamp(n.y, -1, 1)) * 180) / Math.PI,
+        yawDeg: (yawRel * 180) / Math.PI,
+        mountX: (linkS.offBladeDbg.mountX * 180) / Math.PI,
+        chain: (linkS.offBladeDbg.chain * 180) / Math.PI,
+        wBlend: linkS.offBladeDbg.wBlend,
+        // v9s.169：本帧生效的两个盾面自由度（0 = 旧行为），验收 / 调试直接读
+        follow: swingS.swingShieldFollow,
+        roll: swingS.swingShieldRoll,
       };
     },
     animProbe() {

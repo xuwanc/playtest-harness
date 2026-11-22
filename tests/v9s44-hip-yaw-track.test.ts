@@ -1,3 +1,4 @@
+import { traitsTable } from '../src/core/weapon-traits';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createVoxelRig } from '../src/presentation/voxel-rig';
@@ -19,7 +20,7 @@ function sweepTrace(rateDeg: number, sweepRad: number, sec: number, frames = 76)
   const rig = createVoxelRig(
     raw.view.voxel, raw.view.colors, w.config.moveSpeed,
     raw.view.orientation, { ...raw.view.gait, hipYawTrackRateDeg: rateDeg },
-    raw.view.weaponMount, raw.view.lean, raw.view.hurt, raw.view.animation,
+    raw.view.weaponMount, raw.view.lean, raw.view.hurt, raw.view.animation, undefined, undefined, undefined, undefined, traitsTable(raw.core.combat)
   );
   // 预热：速度沿身体正前方跑起来，同时把 bodyYaw 钉在 0（否则扫描起点会有一次
   // 「bodyYaw 从注视朝向瞬移到 0」的伪跳变，量到的不是我们要测的东西）
@@ -42,6 +43,15 @@ function sweepTrace(rateDeg: number, sweepRad: number, sec: number, frames = 76)
 
 function span(a: number[]): number {
   return Math.max(...a) - Math.min(...a);
+}
+
+/** 到谷底之前是否一路单调下降：旧版「先拧向反侧再拧回来」在这里翻 */
+function monotoneToMin(a: number[]): boolean {
+  let mi = 0;
+  for (let i = 1; i < a.length; i++) if (a[i] < a[mi]) mi = i;
+  // 0.3° 容差：开头几帧 ±0.1° 的数值噪声不算回撤
+  for (let i = 1; i <= mi; i++) if (a[i] > a[i - 1] + 0.005) return false;
+  return true;
 }
 
 function maxStep(a: number[]): number {
@@ -105,8 +115,12 @@ describe('v9s.44 · 朝向切换时下盘不整体晃一下', () => {
 
     // 限速后：速度上限 ≈ maxRate × dt（200°/s × 1/60 = 3.3°），整体不再反向
     expect(maxStep(fixed) * DEG).toBeLessThan(5);
-    expect(span(fixed) * DEG).toBeLessThan(40);
-    expect(Math.min(...fixed) * DEG).toBeGreaterThan(-6);
+    // v0.9.369：底盘允许落后身体（上限 45°），跨度与负向都跟着变大 —— 身体在 0.5s 里
+    // 扫 180°，下盘追不上是设计的一部分。守的是「单向」：到谷底之前不许回撤，
+    // 也就是不许出现旧版那种「先拧向反侧、再拧回来」。
+    expect(span(fixed) * DEG).toBeLessThan(46);
+    expect(monotoneToMin(fixed)).toBe(true);
+    expect(Math.min(...fixed) * DEG).toBeGreaterThan(-46);
     // 转完要归零，不能留偏转
     expect(Math.abs(fixed[fixed.length - 1]) * DEG).toBeLessThan(1.5);
   });

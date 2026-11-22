@@ -1,7 +1,8 @@
 import type {
   PoseClip, PoseSample, SwingClipRef, SwingPoseViewConfig, WeaponId,
 } from '../core';
-import { clipHasChannel, samplePoseClip, sampleSpin } from '../core';
+import { clipHasChannel, emptyPoseSample, samplePoseClip, sampleSpin } from '../core';
+import type { OffHandMode } from '../core/weapon-traits';
 
 /**
  * v9s.25 · 近战挥击的「身体 / 手臂 / 剑身」姿态 —— 从硬编码曲线改成**数据采样**。
@@ -30,6 +31,20 @@ export type SwingArm = {
   elbow: number;
 };
 
+/**
+ * v9s.166 · 双腿姿态（绝对值，直接写进髋 / 膝）。
+ *
+ * 与手臂的区别：手臂有「副手缺省镜像」这套推导，腿没有 —— 两条腿永远各自给值，
+ * 因为落地冲击本身就要求一前一后错开（对称收腿读作蛙跳）。
+ * 符号与骨架一致：`hip` 负 = 抬膝向前，`knee` 正 = 小腿后折。
+ */
+export type SwingLegs = {
+  hipR: number;
+  hipL: number;
+  kneeR: number;
+  kneeL: number;
+};
+
 export type SwingPose = {
   /** 上身相对骨盆的扭转（+ = 转向角色右侧，即 +X 侧）；只拧腰椎，不含整体转体 */
   yaw: number;
@@ -53,9 +68,16 @@ export type SwingPose = {
   /** 骨盆左右（+ = 右） */
   pelvisX: number;
   /** 右臂姿态；null = 不接管（交还步态摆臂） */
-  armR: SwingArm | null;
-  /** 左臂姿态；null = 不接管 */
   armL: SwingArm | null;
+  /** 左臂姿态；null = 不接管 */
+  armR: SwingArm | null;
+  /**
+   * v9s.166 · 双腿姿态；null = 不接管（交还基础步态 / 空中默认蜷姿）。
+   *
+   * 只有剪辑**显式声明**任一腿通道时才接管，否则整条腿交还给下面几层：
+   * 这样已有几十条剪辑逐帧零变化（它们的腿本来就不该由剪辑决定）。
+   */
+  legs: SwingLegs | null;
   /**
    * 剑身仰角（rad，0 = 水平，正 = 剑尖朝上）；null = 用武器默认挂点。
    *
@@ -73,10 +95,25 @@ export type SwingPose = {
   bladeTwist: number;
   /** v9s.29：副手刃面滚转。 */
   bladeTwistOff: number;
+  /**
+   * v0.9.395：刃身相对**手掌**的俯仰偏转（rad，绕握把局部 +X）。
+   *
+   * 与 `bladePitch` 正交：后者是世界语义（剑尖相对水平面）由挂点反解，
+   * 这一条只改「武器与手掌之间的夹角」，不参与世界仰角反解。
+   */
+  bladeTilt: number;
+  /** v0.9.395：副手刃身俯仰偏转。 */
+  bladeTiltOff: number;
   /** v9s.29：主手刃身相对小臂的水平外撇（rad，+ = 刀尖偏向角色右侧）。 */
   bladeYaw: number;
   /** v9s.29：副手刃身水平外撇。 */
   bladeYawOff: number;
+  /** v9s.150：盾面水平侧旋（rad，+ = 转向角色右侧）；世界语义，不吃幅度倍率。 */
+  shieldSweep: number;
+  /** v9s.169：盾面滚转（rad，绕盾面法线；+ = 上沿倒向右侧）；世界语义。 */
+  shieldRoll: number;
+  /** v9s.169：盾面朝向跟随持盾小臂的比例（0..1；0 = 朝躯干水平前方）。 */
+  shieldFollow: number;
   /** 本段主挥手（决定哪只手的剑要按 bladePitch 反解） */
   lead: 'R' | 'L';
   /** 本段类型，供调试 / 验收读 */
@@ -121,14 +158,27 @@ function normalizeRef(ref: SwingClipRef | string | undefined): SwingClipRef | nu
   return typeof ref === 'string' ? { clip: ref } : ref;
 }
 
-function emptySample(): PoseSample {
-  return {
-    bodyYaw: 0, bodyPitch: 0, bodyRoll: 0, pelvisX: 0, pelvisZ: 0,
-    armPitch: 0, armYaw: 0, armRoll: 0, elbow: 0, bladePitch: 0,
-    armLPitch: 0, armLYaw: 0, armLRoll: 0, elbowL: 0,
-    rootYaw: 0, bladePitchOff: 0,
-    bladeTwist: 0, bladeTwistOff: 0, bladeYaw: 0, bladeYawOff: 0,
-  };
+/**
+ * 本段落在 `combo[weapon]` 的第几项（0 基，越界 / 非数字按 0）。
+ *
+ * 抽出来是因为「采样姿态」不是唯一的读取方：标记扫掠（`clip-marks`）也要知道
+ * 本帧到底是哪条剪辑。两边各算一遍迟早漂，所以只留这一处环形取模。
+ */
+export function segmentIndex(
+  cfg: SwingPoseViewConfig, weapon: WeaponId, comboIndex: number,
+): number {
+  const list = cfg.combo?.[weapon] ?? [];
+  const count = Math.max(1, list.length);
+  return (((Math.round(comboIndex) || 1) - 1) % count + count) % count;
+}
+
+/** 本段实际使用的剪辑（没有引用 / 引用不存在时 `null`）。 */
+export function segmentClip(
+  cfg: SwingPoseViewConfig, weapon: WeaponId, comboIndex: number,
+): PoseClip | null {
+  const list = cfg.combo?.[weapon] ?? [];
+  const ref = normalizeRef(list[segmentIndex(cfg, weapon, comboIndex)]);
+  return ref ? (cfg.clips?.[ref.clip] ?? null) : null;
 }
 
 /** 兜底：起手帧 → 命中帧线性插值（与 v9s.23 完全同一条曲线）。 */
@@ -137,7 +187,7 @@ function sampleFallback(seg: number, u: number): PoseSample {
   const a = FALLBACK[i];
   const b = FALLBACK[i + 1];
   return {
-    ...emptySample(),
+    ...emptyPoseSample(),
     bodyYaw: lerp(a.yaw, b.yaw, u),
     bodyPitch: lerp(a.pitch, b.pitch, u),
     bodyRoll: lerp(a.roll, b.roll, u),
@@ -166,11 +216,18 @@ export function solveSwingPose(
   swing: number,
   cfg: SwingPoseViewConfig,
   progress = 0,
+  /**
+   * v9s.170 · 副手接管方式（来自武器档案 `traits.offHand`）。
+   *
+   * 旧版按 `weapon === 'greatsword' / 'dual-swords'` 三分支；现在缺省 `mirror`
+   * 与旧行为一致（大剑在 voxel-rig 里会传 `grip`）。
+   */
+  offHand: OffHandMode = 'mirror',
+  /** v9s.170 · 重武器（`traits.heavy`）：副手镜像初值更收、更内旋。 */
+  heavy = false,
 ): SwingPose {
-  const list = cfg.combo?.[weapon] ?? [];
-  const count = Math.max(1, list.length);
-  const seg = (((Math.round(comboIndex) || 1) - 1) % count + count) % count;
-  const ref = normalizeRef(list[seg]);
+  const seg = segmentIndex(cfg, weapon, comboIndex);
+  const ref = normalizeRef((cfg.combo?.[weapon] ?? [])[seg]);
   const clip: PoseClip | null = ref ? (cfg.clips?.[ref.clip] ?? null) : null;
 
   const wScale = clamp(cfg.weaponScale?.[weapon] ?? 1, 0, 2);
@@ -189,17 +246,27 @@ export function solveSwingPose(
 
   // v9s.29：刃面滚转 / 刃身外撇。数据没显式给副手值时按「双持同向（两把刀一起迎着
   // 挥击方向立刃）、其余镜像外撇」推导 —— 只写主手通道也能让双刀同时立刃。
-  const dual = weapon === 'dual-swords';
+  // v9s.170：判据是「副手镜像主手」（`offHand === 'mirror'`），不再认武器 id。
+  const dual = offHand === 'mirror';
   const twistOff = clip && clipHasChannel(clip, 'bladeTwistOff')
     ? sample.bladeTwistOff
     : (dual ? sample.bladeTwist : 0);
   const yawOff = clip && clipHasChannel(clip, 'bladeYawOff')
     ? sample.bladeYawOff
     : -sample.bladeYaw;
+  // v0.9.395：俯仰偏转与滚转同为「相对手掌」的偏转，副手缺省跟主手同向。
+  const tiltOff = clip && clipHasChannel(clip, 'bladeTiltOff')
+    ? sample.bladeTiltOff
+    : (dual ? sample.bladeTilt : 0);
+
+  // v9s.166：剪辑是否声明了腿通道。缺省不接管 —— 已有剪辑的腿逐帧不变。
+  const hasLegs = clip
+    ? (clipHasChannel(clip, 'hipR') || clipHasChannel(clip, 'hipL')
+      || clipHasChannel(clip, 'kneeR') || clipHasChannel(clip, 'kneeL'))
+    : false;
 
   const pose: SwingPose = {
-    yaw: sample.bodyYaw * body,
-    // 整体带转跟躯干扭转一样吃 body 幅度：bodyScale=0 的 A/B 对照要把「身体」
+    yaw: sample.bodyYaw * body,    // 整体带转跟躯干扭转一样吃 body 幅度：bodyScale=0 的 A/B 对照要把「身体」
     // 整个停住（含脚掌碾地），否则「只有手臂在挥」的对照不成立。
     rootYaw: sample.rootYaw * body,
     // 整圈旋转是剪辑级语义，按攻击进度单调推进，不吃任何幅度倍率
@@ -209,8 +276,13 @@ export function solveSwingPose(
     roll: sample.bodyRoll * body,
     pelvisZ: sample.pelvisZ * body,
     pelvisX: sample.pelvisX * body,
-    armR: null,
     armL: null,
+    armR: null,
+    // v9s.166：腿只在该剪辑真的写了腿通道时接管，否则 null（逐帧等于旧行为）
+    legs: hasLegs ? {
+      hipR: sample.hipR, hipL: sample.hipL,
+      kneeR: sample.kneeR, kneeL: sample.kneeL,
+    } : null,
     // 剑身仰角是世界语义，不吃幅度倍率：乘 0.62 会让短剑的剑身莫名上翘。
     bladePitch: sample.bladePitch,
     // 副手挂点仰角只有数据显式给了才接管：缺省 null = 沿用武器默认挂点，
@@ -219,8 +291,13 @@ export function solveSwingPose(
     // 刃身外撇 / 刃面滚转都是相对量，不吃幅度倍率（乘了会变成「刀歪了」而不是「刀立起来了」）
     bladeTwist: sample.bladeTwist,
     bladeTwistOff: twistOff,
+    bladeTilt: sample.bladeTilt,
+    bladeTiltOff: tiltOff,
     bladeYaw: sample.bladeYaw,
     bladeYawOff: yawOff,
+    shieldSweep: sample.shieldSweep,
+    shieldRoll: sample.shieldRoll,
+    shieldFollow: clamp(sample.shieldFollow, 0, 1),
     lead,
     kind,
     strike: u,
@@ -233,37 +310,42 @@ export function solveSwingPose(
     roll: sample.armRoll * amplitude,
     elbow: sample.elbow * amplitude,
   };
-  // v9s.26：`armL*` 统一表示**副手**（主挥手之外的那只手），与 lead 无关。
+  // v9s.26：`armR*` 统一表示**副手**（主挥手之外的那只手），与 lead 无关。
   // lead=L 时它指向右手 —— 双持段 2「左手挥、右手往右后方收」就是写这组通道。
+  // v9s.175 命名对齐：这里的 L/R 是**局部坐标 x 的负/正侧**，不是解剖学左右 ——
+  // 角色面朝 +Z 时 armR(−X) 是角色右手（剑盾持盾手），armL(+X) 是左手（持剑手）。
+  // 判断方向一律量世界坐标，别按 L/R 字面推。
   // 没写时按主手镜像一个合理初值交给副手握持 IK。
   const hasOff = clip
-    ? (clipHasChannel(clip, 'armLPitch') || clipHasChannel(clip, 'armLYaw')
-      || clipHasChannel(clip, 'armLRoll') || clipHasChannel(clip, 'elbowL'))
+    ? (clipHasChannel(clip, 'armRPitch') || clipHasChannel(clip, 'armRYaw')
+      || clipHasChannel(clip, 'armRRoll') || clipHasChannel(clip, 'elbowR'))
     : false;
   const off: SwingArm = hasOff
     ? {
-      pitch: sample.armLPitch * amplitude,
-      yaw: sample.armLYaw * amplitude,
-      roll: sample.armLRoll * amplitude,
-      elbow: sample.elbowL * amplitude,
+      pitch: sample.armRPitch * amplitude,
+      yaw: sample.armRYaw * amplitude,
+      roll: sample.armRRoll * amplitude,
+      elbow: sample.elbowR * amplitude,
     }
     : {
-      pitch: arm.pitch + (weapon === 'greatsword' ? 0.08 : 0.1),
+      // v9s.170：副手镜像初值按「重武器 / 轻武器」分（大剑更收、更内旋），
+      // 与 `traits.heavy` 同一判据，不按武器 id。
+      pitch: arm.pitch + (heavy ? 0.08 : 0.1),
       yaw: arm.yaw * 0.8,
-      roll: weapon === 'greatsword' ? 0.40 : -arm.roll * 0.6,
+      roll: heavy ? 0.40 : -arm.roll * 0.6,
       elbow: arm.elbow,
     };
 
   if (lead === 'L') {
-    pose.armL = arm;
-    // 主挥换到左手：右手给副手姿态（双剑段 2 的「右后方收」由 armL* 通道给出）
-    pose.armR = weapon === 'greatsword' ? null : off;
-  } else {
     pose.armR = arm;
-    // 剑盾平时左臂持盾、不接管（交还步态摆臂）；但剪辑**显式**给了副手通道时
+    // 主挥换到左手：右手给副手姿态（双剑段 2 的「右后方收」由 armR* 通道给出）
+    pose.armL = offHand === 'grip' ? null : off;
+  } else {
+    pose.armL = arm;
+    // 剑盾平时持盾手（代码 armR = 角色右手）不接管、交还步态摆臂；但剪辑**显式**给了副手通道时
     // 必须放行 —— 盾猛顶就是靠数据驱动盾臂前顶的。复用大剑横扫剪辑的段位
-    // 没写 armL* 通道，所以旧行为逐帧不变。
-    if (weapon === 'greatsword' || weapon === 'dual-swords' || hasOff) pose.armL = off;
+    // 没写 armR* 通道，所以旧行为逐帧不变。
+    if (offHand !== 'none' || hasOff) pose.armR = off;
   }
   return pose;
 }
@@ -293,8 +375,18 @@ export function blendSwingPose(a: SwingPose, b: SwingPose, t: number): SwingPose
     roll: lerp(a.roll, b.roll, k),
     pelvisZ: lerp(a.pelvisZ, b.pelvisZ, k),
     pelvisX: lerp(a.pelvisX, b.pelvisX, k),
-    armR: arm(a.armR, b.armR),
     armL: arm(a.armL, b.armL),
+    armR: arm(a.armR, b.armR),
+    // v9s.166：腿同手臂的「有则混、无则交还」策略 —— 一边没有腿数据时，
+    // 直接取另一边（k<0.5 取起点），避免混合出「半条腿」。
+    legs: a.legs === null || b.legs === null
+      ? (k < 0.5 ? a.legs : b.legs)
+      : {
+        hipR: lerp(a.legs.hipR, b.legs.hipR, k),
+        hipL: lerp(a.legs.hipL, b.legs.hipL, k),
+        kneeR: lerp(a.legs.kneeR, b.legs.kneeR, k),
+        kneeL: lerp(a.legs.kneeL, b.legs.kneeL, k),
+      },
     bladePitch: a.bladePitch === null || b.bladePitch === null
       ? (k < 0.5 ? a.bladePitch : b.bladePitch)
       : lerp(a.bladePitch, b.bladePitch, k),
@@ -304,8 +396,13 @@ export function blendSwingPose(a: SwingPose, b: SwingPose, t: number): SwingPose
     // v9s.29：刃面 / 外撇都是相对量，直接线性混合（角度都在 ±π/2 内，不会绕圈）
     bladeTwist: lerp(a.bladeTwist, b.bladeTwist, k),
     bladeTwistOff: lerp(a.bladeTwistOff, b.bladeTwistOff, k),
+    bladeTilt: lerp(a.bladeTilt, b.bladeTilt, k),
+    bladeTiltOff: lerp(a.bladeTiltOff, b.bladeTiltOff, k),
     bladeYaw: lerp(a.bladeYaw, b.bladeYaw, k),
     bladeYawOff: lerp(a.bladeYawOff, b.bladeYawOff, k),
+    shieldSweep: lerp(a.shieldSweep, b.shieldSweep, k),
+    shieldRoll: lerp(a.shieldRoll, b.shieldRoll, k),
+    shieldFollow: lerp(a.shieldFollow, b.shieldFollow, k),
     lead: b.lead,
     // 段号在换段瞬间就更新了，kind 也跟目标段保持一致（否则诊断读到「段 1 / overhead」）
     kind: b.kind,
@@ -348,12 +445,15 @@ export function swingPoseDistance(a: SwingPose, b: SwingPose): number {
   d += ang(a.roll, b.roll) * 0.9;
   d += Math.abs(a.pelvisX - b.pelvisX) * 2;
   d += Math.abs(a.pelvisZ - b.pelvisZ) * 2;
-  d += armDistance(a.armR, b.armR);
-  d += armDistance(a.armL, b.armL) * 0.8;
+  d += armDistance(a.armL, b.armL);
+  d += armDistance(a.armR, b.armR) * 0.8;
   d += ang(a.bladePitch ?? 0, b.bladePitch ?? 0) * 1.1;
   d += ang(a.bladePitchOff ?? 0, b.bladePitchOff ?? 0) * 0.7;
   d += ang(a.bladeTwist, b.bladeTwist) * 0.5;
   d += ang(a.bladeYaw, b.bladeYaw) * 0.5;
+  d += ang(a.shieldSweep, b.shieldSweep) * 0.8;
+  d += ang(a.shieldRoll, b.shieldRoll) * 0.5;
+  d += Math.abs(a.shieldFollow - b.shieldFollow) * 0.6;
   return d;
 }
 

@@ -204,6 +204,26 @@ export type MotionDebugOptions = {
    * 不注入时退回 `world.character.gaitPhase`（攻击期间会冻住，只算降级可用）。
    */
   phaseSource?: () => number | null;
+  /**
+   * v9s.154 · 步态可视化开关（逻辑朝向 / 腰部 hip 补偿 / 双脚步态轮）。
+   * 面板只负责画按钮与回写状态，真正的绘制在 `gait-viz.ts` 里、挂在场景上。
+   */
+  gaitViz?: {
+    toggle(): boolean;
+    enabled(): boolean;
+    /** v0.9.305：落脚点标记（左右脚不同色）—— 与步态圈是两个独立开关 */
+    toggleFeet?(): boolean;
+    feetEnabled?(): boolean;
+  };
+  /**
+   * v0.9.370 · 「只留朝向」——把这个面板变成一台没有动画的示波器。
+   *
+   * 打开后动作剪辑层淡出、腿的输入换成常量，只剩 `bodyYaw` / `headYaw` /
+   * `hipYaw`（含底盘 lag）/ `lean` 四条叠加链在动。用途是肉眼确认这几层本身连续：
+   * 平时它们被摆臂、挥砍、收步盖住，而上面那条曲线只画速度。
+   * 与 `gaitViz` 同构：状态源在骨架，这里只画按钮 + 每帧跟随。
+   */
+  poseOnly?: { toggle(): boolean; enabled(): boolean };
 };
 
 export function createMotionDebug(opts: MotionDebugOptions = {}): MotionDebug {
@@ -223,6 +243,12 @@ export function createMotionDebug(opts: MotionDebugOptions = {}): MotionDebug {
     '<canvas id="motiondbg-graph" width="240" height="128"></canvas>',
     '<div id="motiondbg-read">v - · 峰 - · Δv -</div>',
     '<div id="motiondbg-dir"></div>',
+    '<div id="motiondbg-viz">'
+      + '<button id="motiondbg-vizbtn" type="button" data-ui-button aria-pressed="false">步态圈 · 关</button>'
+      + '<button id="motiondbg-feetbtn" type="button" data-ui-button aria-pressed="false">落脚点 · 关</button>'
+      + '<button id="motiondbg-poseonlybtn" type="button" data-ui-button aria-pressed="false" '
+      + 'title="屏蔽动作剪辑与摆腿，只留朝向 / 下盘 / 倾斜">只留朝向 · 关</button>'
+      + '</div>',
   ].join('');
   root.innerHTML = external
     ? `<div id="motiondbg-body">${bodyParts}</div>`
@@ -236,6 +262,9 @@ export function createMotionDebug(opts: MotionDebugOptions = {}): MotionDebug {
   const readEl = root.querySelector<HTMLElement>('#motiondbg-read')!;
   const winEl = root.querySelector<HTMLElement>('#motiondbg-window')!;
   const dirContainer = root.querySelector<HTMLElement>('#motiondbg-dir')!;
+  const vizBtn = root.querySelector<HTMLButtonElement>('#motiondbg-vizbtn');
+  const feetBtn = root.querySelector<HTMLButtonElement>('#motiondbg-feetbtn');
+  const poseOnlyBtn = root.querySelector<HTMLButtonElement>('#motiondbg-poseonlybtn');
   winEl.textContent = `${windowS.toFixed(1)}s`;
 
   const ctx = canvas.getContext('2d');
@@ -246,6 +275,77 @@ export function createMotionDebug(opts: MotionDebugOptions = {}): MotionDebug {
   // v9q：方向罗盘收进面板，不再自己 fixed 到屏幕中间
   const dirDebug = createDirDebug({
     deadZone: opts.deadZone, container: dirContainer, embedded: true,
+  });
+
+  /**
+   * v9s.154 · 步态圈开关。按钮状态每帧跟随真实开关（`view.toggleGaitViz()` 也可被
+   * 自动化 / 快捷键改），所以读的是 `opts.gaitViz.enabled()` 而不是本地布尔。
+   */
+  let vizLast = false;
+  let vizInit = false;
+  function syncVizBtn(): void {
+    if (!vizBtn) return;
+    const on = !!opts.gaitViz?.enabled();
+    if (vizInit && on === vizLast) return;   // 每帧都调，状态没变就不碰 DOM
+    vizInit = true;
+    vizLast = on;
+    vizBtn.textContent = on ? '步态圈 · 开' : '步态圈 · 关';
+    vizBtn.setAttribute('aria-pressed', String(on));
+    vizBtn.classList.toggle('is-on', on);
+  }
+  syncVizBtn();
+  vizBtn?.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    opts.gaitViz?.toggle();
+    syncVizBtn();
+    syncFeetBtn();
+  });
+
+  /** v0.9.305：落脚点按钮（读真实开关，和步态圈同一套「每帧跟随」逻辑） */
+  let feetLast = false;
+  let feetInit = false;
+  function syncFeetBtn(): void {
+    if (!feetBtn) return;
+    const on = !!opts.gaitViz?.feetEnabled?.();
+    if (feetInit && on === feetLast) return;
+    feetInit = true;
+    feetLast = on;
+    feetBtn.textContent = on ? '落脚点 · 开' : '落脚点 · 关';
+    feetBtn.setAttribute('aria-pressed', String(on));
+    feetBtn.classList.toggle('is-on', on);
+  }
+  syncFeetBtn();
+  feetBtn?.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    opts.gaitViz?.toggleFeet?.();
+    syncFeetBtn();
+    syncVizBtn();
+  });
+
+  /**
+   * v0.9.370 · 只留朝向。和上面两个按钮同一套写法：读的是骨架里的真实状态，
+   * 不是本地布尔 —— 换体型（B 键）会整体换骨架，本地布尔就留在了旧骨架上。
+   */
+  let poseOnlyLast = false;
+  let poseOnlyInit = false;
+  function syncPoseOnlyBtn(): void {
+    if (!poseOnlyBtn) return;
+    const on = !!opts.poseOnly?.enabled();
+    if (poseOnlyInit && on === poseOnlyLast) return;
+    poseOnlyInit = true;
+    poseOnlyLast = on;
+    poseOnlyBtn.textContent = on ? '只留朝向 · 开' : '只留朝向 · 关';
+    poseOnlyBtn.setAttribute('aria-pressed', String(on));
+    poseOnlyBtn.classList.toggle('is-on', on);
+  }
+  syncPoseOnlyBtn();
+  poseOnlyBtn?.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    opts.poseOnly?.toggle();
+    syncPoseOnlyBtn();
   });
 
   let enabled = false;
@@ -442,6 +542,33 @@ export function createMotionDebug(opts: MotionDebugOptions = {}): MotionDebug {
     ctx.fillText('L', padL + 2, phY + 8);
     ctx.fillStyle = 'rgba(167, 139, 250, 0.75)';
     ctx.fillText('R', padL + 2, phY + phH - 2);
+
+    // v0.9.305：把相位**数值**画出来，并标出「相位没在走」。
+    //
+    // 旧版只画 sin 曲线：站定 / 慢放时相位冻结，曲线就是一条与中线重合的灰水平线，
+    // 底色（双支撑 9% 灰）几乎看不见 —— 整块读作「相位不显示了」。数值 + 冻结标注
+    // 让「没在动」和「没画出来」一眼可分。
+    const lastS = samples.length ? samples[samples.length - 1] : null;
+    if (lastS) {
+      const ph = wrapPhase(lastS.phase);
+      const frozen = !lastS.moving && lastS.speed < IDLE_SPEED;
+      ctx.textAlign = 'right';
+      ctx.font = '9px ui-monospace, monospace';
+      ctx.fillStyle = frozen ? 'rgba(251, 191, 36, 0.9)' : 'rgba(226, 240, 252, 0.9)';
+      ctx.fillText(`φ ${(ph / (Math.PI * 2)).toFixed(2)}${frozen ? ' 冻结' : ''}`, w - padR - 2, phY + 9);
+      // 站定时把当前值画成一条**贯穿整区的亮横线**（不是一段），否则看起来是空的
+      if (frozen) {
+        const y = yPh(Math.sin(ph));
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(padL, y);
+        ctx.lineTo(w - padR, y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
     ctx.textAlign = 'right';
     ctx.fillStyle = 'rgba(190, 214, 234, 0.55)';
     ctx.fillText('0', w - padR - 2, topY + topH - 2);
@@ -468,13 +595,21 @@ export function createMotionDebug(opts: MotionDebugOptions = {}): MotionDebug {
       s.busy = motionBusy(world);
       // v9s.42：相位优先取「真正喂给 solveGait 的那个」（攻击段由等效驱动在走），
       // 拿不到才退回 Core 的 gaitPhase（攻击期间会冻住）。
-      const rawPhase = opts.phaseSource?.() ?? c.gaitPhase;
+      // v0.9.305：相位来源必须是有限数。`gaitDebug().phase` 在骨架没装配完 / 蜘蛛骨架
+      // 的第一帧可能是 undefined，`Math.sin(undefined)` = NaN —— canvas 会整段不画，
+      // 面板第三区看起来就是「空的」（用户报的「相位不显示了」）。这里兜底到 Core 相位。
+      const src = opts.phaseSource?.() ?? c.gaitPhase;
+      const rawPhase = Number.isFinite(src) ? (src as number) : c.gaitPhase;
       s.phase = rawPhase;
       s.grounded = c.grounded;
       s.moving = hasPhase && Math.abs(unwrapNear(prevPhase, rawPhase) - prevPhase) > PHASE_MOVING_EPS;
       prevPhase = rawPhase;
       hasPhase = true;
-      s.stance = stanceOf(rawPhase, s.moving ? 1 : 0, c.grounded);
+      // v0.9.306：踩地判定用**真实速度**，不用 `moving`（相位在不在推进）。
+      // 停步收相会让相位继续走 0.5 秒，而人已经站住了 —— 拿 `moving` 当代理，
+      // 这段时间会被判成单脚支撑（smoke 实测：站定 1s 后仍读 `stance: 'L'`）。
+      // 相位推进只说明「腿在动」，不说明「人在走」。
+      s.stance = stanceOf(rawPhase, s.speed < IDLE_SPEED ? 0 : 1, c.grounded);
       prevPos = pos;
       prevSpeed = speed;
       buf.push(s);
@@ -492,6 +627,9 @@ export function createMotionDebug(opts: MotionDebugOptions = {}): MotionDebug {
       // 罗盘每帧都更新：面板收起时 __harness.dirAngles() 也能读到最新三个角
       dirDebug.update(world, input, basis);
 
+      if (vizBtn) syncVizBtn();
+      if (feetBtn) syncFeetBtn();
+      if (poseOnlyBtn) syncPoseOnlyBtn();
       if (enabled) {
         draw(vis, now);
         const sign = s.dv >= 0 ? '+' : '';

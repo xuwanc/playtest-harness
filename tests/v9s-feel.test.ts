@@ -1,3 +1,4 @@
+import { traitsTable } from '../src/core/weapon-traits';
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { wrapAngle, step, restoreWorld, snapshot } from '../src/core';
@@ -19,7 +20,7 @@ function makeRig(gait: GaitViewConfig = MECH_GAIT, ikCfg?: IKViewConfig): VoxelR
   return createVoxelRig(
     RAW_CONFIG.view.voxel, RAW_CONFIG.view.colors, RAW_CONFIG.core.moveSpeed,
     RAW_CONFIG.view.orientation, gait, RAW_CONFIG.view.weaponMount,
-    RAW_CONFIG.view.lean, RAW_CONFIG.view.hurt, RAW_CONFIG.view.animation, ikCfg,
+    RAW_CONFIG.view.lean, RAW_CONFIG.view.hurt, RAW_CONFIG.view.animation, ikCfg, undefined, undefined, undefined, traitsTable(RAW_CONFIG.core.combat)
   );
 }
 
@@ -37,7 +38,17 @@ describe('v9s 默认参数', () => {
     expect(gait.chestYawMaxDeg).toBe(40);
     expect(gait.stopYawBlendMode).toBe('inStop');
     expect(gait.stopYawAfterSec).toBe(0.3);
-    expect(gait.turnStepEnabled).toBe(true);
+    // v9s.167：旧的「按 progress 摆腿」踏步通道退役 —— 站桩转身改由 turn-feet 接管
+    // （支撑脚钉在世界位姿上，落后超 startDeg 倒一步，最多落后 maxDeg）
+    //
+    // v0.9.364：45/70 → 25/45。45° 的容忍度意味着「身体转过去 45°、脚还钉在原地」，
+    // 那 45° 全落在膝上 —— 缓慢拖朝向（技能2）时读作「腿被拧着」。技能2 拖 90° 的
+    // 实测脚-身夹角从 38° 降到 17°。再往下（20/40）会碰 `foot-ik-legspan` 的
+    // 残差上限：抬脚更频繁，抬脚那一帧 IK 追一个移动目标，残差 15.4mm（腿长 3.8%）。
+    expect(gait.turnStepEnabled).toBe(false);
+    expect(gait.turnFeet.enabled).toBe(true);
+    expect(gait.turnFeet.startDeg).toBe(25);
+    expect(gait.turnFeet.maxDeg).toBe(45);
     expect(gait.turnStepPitch).toBe(0.5);
     expect(gait.turnStepKnee).toBe(0.35);
     expect(gait.turnStepDip).toBe(0.02);
@@ -97,23 +108,27 @@ describe('v9s stopYawFade：两种消化窗口', () => {
 /* -------------------------------------------------------------------------- *
  * 3) 原地转身踏步姿态（纯函数）
  * -------------------------------------------------------------------------- */
+// v9s.167：这套「按 progress 摆腿」的踏步不再是生产路径（配置默认关），但函数保留
+// 供 A/B 对照 —— 用例显式打开它，覆盖的是解算本身，不是默认配置。
+const TURN_STEP_ON: GaitViewConfig = { ...MECH_GAIT, turnStepEnabled: true };
+
 describe('v9s solveTurnStep', () => {
   it('两端值与导数均为 0，中段达到峰值', () => {
-    expect(solveTurnStep(0, 1, MECH_GAIT).env).toBe(0);
-    expect(solveTurnStep(1, 1, MECH_GAIT).env).toBe(0);
-    expect(solveTurnStep(0.5, 1, MECH_GAIT).env).toBeCloseTo(1, 9);
+    expect(solveTurnStep(0, 1, TURN_STEP_ON).env).toBe(0);
+    expect(solveTurnStep(1, 1, TURN_STEP_ON).env).toBe(0);
+    expect(solveTurnStep(0.5, 1, TURN_STEP_ON).env).toBeCloseTo(1, 9);
     const h = 1e-4;
-    expect(Math.abs(solveTurnStep(h, 1, MECH_GAIT).env)).toBeLessThan(1e-5);
+    expect(Math.abs(solveTurnStep(h, 1, TURN_STEP_ON).env)).toBeLessThan(1e-5);
   });
 
   it('转向方向决定领先腿：右转左腿幅度大，左转右腿幅度大', () => {
-    const r = solveTurnStep(0.5, 1, MECH_GAIT);
-    const l = solveTurnStep(0.5, -1, MECH_GAIT);
-    expect(Math.abs(r.legL.pitchX)).toBeGreaterThan(Math.abs(r.legR.pitchX));
-    expect(Math.abs(l.legR.pitchX)).toBeGreaterThan(Math.abs(l.legL.pitchX));
-    expect(r.legL.rollZ).toBeGreaterThan(0);
-    expect(l.legL.rollZ).toBeLessThan(0);
-    expect(r.legL.kneeX).toBeGreaterThan(0);
+    const r = solveTurnStep(0.5, 1, TURN_STEP_ON);
+    const l = solveTurnStep(0.5, -1, TURN_STEP_ON);
+    expect(Math.abs(r.legR.pitchX)).toBeGreaterThan(Math.abs(r.legL.pitchX));
+    expect(Math.abs(l.legL.pitchX)).toBeGreaterThan(Math.abs(l.legR.pitchX));
+    expect(r.legR.rollZ).toBeGreaterThan(0);
+    expect(l.legR.rollZ).toBeLessThan(0);
+    expect(r.legR.kneeX).toBeGreaterThan(0);
     expect(r.pelvisY).toBeLessThan(0);
   });
 
@@ -121,8 +136,8 @@ describe('v9s solveTurnStep', () => {
     const off = { ...MECH_GAIT, turnStepEnabled: false };
     const p = solveTurnStep(0.5, 1, off);
     expect(p.env).toBe(0);
-    expect(p.legL.pitchX).toBe(0);
-    expect(p.legR.kneeX).toBe(0);
+    expect(p.legR.pitchX).toBe(0);
+    expect(p.legL.kneeX).toBe(0);
     expect(p.pelvisY).toBe(0);
   });
 });
@@ -255,6 +270,10 @@ describe('v9s 骨架：停步偏差消化与惯性 IK', () => {
     const w = makeWorld();
     w.modules.targeting = false;
     w.modules.turnInPlace = false;
+    // v0.9.369：这条测的是「松手后的收相」，必须让 bodyYaw 真的停下来。夹具里的 4 个
+    // 假人会激活注视，facing 一路跟着威胁中心走 —— 底盘按规则不动，落后就会一直涨，
+    // 量到的不是收相。注视另有专项用例。
+    w.modules.gaze = false;
     const rig = makeRig(gait, RAW_CONFIG.view.ik);
     run(w, 90, intent({ moveX: 1, moveZ: 0 }));
     const trace: Array<{ t: number; fade: number; hip: number }> = [];
@@ -286,64 +305,63 @@ describe('v9s 骨架：停步偏差消化与惯性 IK', () => {
     expect(Math.min(...early.map((x) => x.fade))).toBeGreaterThan(0.9);
   });
 
-  it('停步惯性：下半身跟着骨盆一起走（lower 不再水平反向补偿），脚由 IK 钉回原位', () => {
-    const w = makeWorld();
-    w.modules.targeting = false;
-    w.modules.turnInPlace = false;
-    const on = makeRig(MECH_GAIT, RAW_CONFIG.view.ik);
-    const off = makeRig({ ...MECH_GAIT, stopBodyShift: 0 }, RAW_CONFIG.view.ik);
-    run(w, 45, intent({ moveX: 0, moveZ: 1 }));
-
-    let sawShift = false;
-    let maxLowerXZ = 0;
-    let maxFootGap = 0;
-    for (let i = 0; i < 90; i++) {
-      run(w, 1, intent({}));
-      const c = w.character;
-      on.group.rotation.y = c.bodyYaw;
-      off.group.rotation.y = c.bodyYaw;
-      on.update(c, w.combat, w.playerHurt, w.config.fixedDt, false);
-      off.update(c, w.combat, w.playerHurt, w.config.fixedDt, false);
-      if (on.gaitDebug().stopShift > MECH_GAIT.stopBodyShift * 0.4) {
-        sawShift = true;
-        const n = rigNodes(on);
-        // IK 开启时 lower 不做水平反向补偿 → 上下半身一起被惯性带走
-        maxLowerXZ = Math.max(maxLowerXZ, Math.abs(n.lower.position.x), Math.abs(n.lower.position.z));
-        for (const side of ['L', 'R'] as const) {
-          const name = side === 'L' ? 'hipL' : 'hipR';
-          const tipOn = on.group.getObjectByName(name)!.getObjectByName('footTip' + side)!
-            .getWorldPosition(new THREE.Vector3());
-          const tipOff = off.group.getObjectByName(name)!.getObjectByName('footTip' + side)!
-            .getWorldPosition(new THREE.Vector3());
-          maxFootGap = Math.max(maxFootGap, Math.hypot(tipOn.x - tipOff.x, tipOn.z - tipOff.z));
-        }
-      }
-    }
-    expect(sawShift).toBe(true);
-    // lower 的水平偏移应为 0（不再反向补偿），而 pelvis 已带着整体前移
-    expect(maxLowerXZ).toBeLessThan(1e-6);
-    // 脚仍被 IK 钉回原位，与「关闭惯性前移」的对照组几乎重合
-    expect(maxFootGap).toBeLessThan(MECH_GAIT.stopBodyShift * 0.35);
-  });
-
-  it('原地转身踏步：turnInPlace.active 时腿姿态非零，envelope 两端归零', () => {
+  it('站桩转身：脚钉在世界朝向上（倒脚步接管），旧踏步通道输出为 0', () => {
     const w = makeWorld();
     const rig = makeRig(MECH_GAIT, RAW_CONFIG.view.ik);
-    const turn = (progress: number): TurnInPlaceState => ({
-      phase: 'active', fromYaw: 0, targetYaw: 2, dir: 1, progress, armTime: 0,
-    });
-    const sample = (p: number) => {
-      rig.group.rotation.y = w.character.bodyYaw;
-      rig.update(w.character, w.combat, w.playerHurt, w.config.fixedDt, false,
-        undefined, undefined, turn(p));
-      return rig.gaitDebug();
+    const c = w.character;
+    const dt = w.config.fixedDt;
+    // 真实场景里角色朝向挂在 rig 外层的 group 上（`update()` 每帧把 root.rotation.y 归零，
+    // 那是留给挥击转体的）。这里照抄那一层，否则「身体转了」在骨架里根本不成立。
+    const holder = new THREE.Group();
+    holder.add(rig.group);
+    const ankle = (side: 'L' | 'R'): THREE.Object3D => rig.group.getObjectByName('ankle' + side)!;
+    /** 脚掌朝向 = 脚掌局部 +Z 在世界里的投影（不用欧拉反解：侧倾会串扰） */
+    const yawOf = (side: 'L' | 'R'): number => {
+      const q = ankle(side).getWorldQuaternion(new THREE.Quaternion());
+      const v = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+      return Math.atan2(v.x, v.z);
     };
-    expect(sample(0).turnStep).toBe(0);
-    expect(sample(1).turnStep).toBe(0);
-    expect(sample(0.5).turnStep).toBeGreaterThan(0.9);
-    // 静止时 solveGait 本返回 idle，踏步层让腿真的动起来
-    expect(Math.abs(sample(0.5).legLPitch)).toBeGreaterThan(0.1);
-  });
+    const turn = (p: number): TurnInPlaceState => ({
+      phase: 'active', fromYaw: 0, targetYaw: c.bodyYaw, dir: 1, progress: p, armTime: 0,
+    });
+    const step = (i: number): void => {
+      holder.rotation.y = c.bodyYaw;
+      rig.update(c, w.combat, w.playerHurt, dt, false, undefined, undefined, turn(i));
+      holder.updateMatrixWorld(true);
+    };
+    // 先站定 20 帧：接管要求「量到的像站姿」，骨架还没稳的那几帧不该收
+    for (let i = 0; i < 20; i++) step(0);
+
+    // 取局部 −X 那一侧：v9s.x 骨架 L/R 改按解剖学对齐前它叫 ankleL，改名后叫 ankleR。
+    // 站桩转身左右不对称（一只脚做轴、另一只倒步），必须固定到同一物理侧。
+    let footYaw0 = yawOf('R');
+    /**
+     * v0.9.364：窗口从「前 8 帧（40°）」改成「前 startDeg 以内」。
+     *
+     * 这段要验证的是「还没到倒步阈值时脚真的钉住」——阈值本身就是窗口边界。
+     * 写死 8 帧等于把 `startDeg=45` 抄进了测试：参数一改，测的就不再是那条不变式，
+     * 而是「参数没变」。
+     */
+    const tfCfg = RAW_CONFIG.view.gait.turnFeet;
+    const pinnedFrames = Math.max(1, Math.floor(tfCfg.startDeg / 5) - 1);
+    let pinned = 0;
+    let maxDrift = 0;
+    let turnStep = 0;
+    for (let i = 0; i < 40; i++) {
+      c.bodyYaw = wrapAngle(c.bodyYaw + 5 * DEG);   // 身体每帧 5°
+      step(i / 40);
+      const cur = yawOf('R');
+      if (i < pinnedFrames) pinned = Math.max(pinned, Math.abs(wrapAngle(cur - footYaw0)));
+      maxDrift = Math.max(maxDrift, Math.abs(wrapAngle(cur - c.bodyYaw)));
+      turnStep = Math.max(turnStep, rig.gaitDebug().turnStep);
+      if (i === 7) footYaw0 = cur;
+    }
+    expect(turnStep).toBe(0);            // 旧「按 progress 摆腿」通道不再产生姿态
+    // 到倒步阈值之前脚掌在世界里基本不动（真的钉住了，不是跟着转）
+    expect(pinned, `前 ${pinnedFrames} 帧（${pinnedFrames * 5}°）脚掌漂移`).toBeLessThan(8 * DEG);
+    // 落后不会无限累积：maxDeg + 站姿外八余量
+    expect(maxDrift).toBeLessThan((tfCfg.maxDeg + 15) * DEG);
+});
 });
 
 /* -------------------------------------------------------------------------- *

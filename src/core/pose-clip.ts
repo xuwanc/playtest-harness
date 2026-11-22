@@ -1,3 +1,5 @@
+import { clamp } from './math';
+import { validateClipMarks } from './clip-marks';
 /**
  * v9s.25 · 姿态剪辑（PoseClip）—— 技能动作的**数据格式**。
  *
@@ -64,10 +66,10 @@ export const POSE_CHANNELS = [
    * 「往同侧后方收」= pitch 正（后摆）+ yaw 指向自己那侧 + elbow 负（屈肘），
    * 与大剑的双手握持（副手由 IK 拉回柄上）不冲突。
    */
-  'armLPitch',
-  'armLYaw',
-  'armLRoll',
-  'elbowL',
+  'armRPitch',
+  'armRYaw',
+  'armRRoll',
+  'elbowR',
   /**
    * v9s.26 · 整体转体（rad）：整个人绕世界 Y 轴带转，与 bodyYaw（腰椎扭转）叠加。
    *
@@ -110,12 +112,109 @@ export const POSE_CHANNELS = [
   'bladeYaw',
   /** v9s.29 · 副手刃身水平外撇（+ = 刀尖偏向角色右侧，双持时通常给与主手同号）。 */
   'bladeYawOff',
+  /**
+   * v0.9.395 · 刃身相对**手掌**的俯仰偏转（rad，绕握把局部 +X）。
+   *
+   * 这一条与 `bladePitch` 不是同一个量：`bladePitch` 是世界语义（剑尖相对水平面），
+   * 由挂点反解出来；这一条是**相对手掌**的第 3 轴 —— 补「武器拿在手里并不与手掌
+   * 完全对齐」的那点差，也供「剑在手里小幅翻转」这类动作用。
+   *
+   * 三轴的分工（都相对手掌，都与 `bladePitch` 的世界语义正交）：
+   *   `bladeTilt`  绕 X —— 刀尖向前压 / 向后抬
+   *   `bladeTwist` 绕 Y —— 绕刀身长轴转刃面
+   *   `bladeYaw`   绕 Z —— 刀尖向体侧外撇
+   *
+   * 缺省 0 = 逐帧等于旧行为；与 twist / yaw 一样不吃幅度倍率。
+   */
+  'bladeTilt',
+  /** v0.9.395 · 副手刃身俯仰偏转（语义同 `bladeTilt`）。 */
+  'bladeTiltOff',
+  /**
+   * v9s.150 · 盾面水平侧旋（rad，+ = 盾面法线转向角色右侧 / +X 侧）。
+   *
+   * 只对剑盾生效。v9s.131 把盾牌姿态反解成「盾面恒朝躯干前方、盾板恒竖直」，
+   * 于是剪辑里的 armYaw / armRYaw / bodyYaw 全被抵消 —— 盾击撕拉时盾心在走弧，
+   * 盾面却始终朝前，玩家读成「直直横拉」。这条通道单独给盾面的**目标姿态**
+   * 叠一个绕世界 Y 的偏航，让手拿的盾跟着身体往侧后旋过去，重量感才可见。
+   *
+   * 这是世界语义的绝对角，不吃幅度倍率；缺省 0 = 逐帧等于旧行为。
+   * 注意：只在撕拉段给非零值，撞击帧必须为 0（盾面正对前方才能读成「撞实了」）。
+   */
+  'shieldSweep',
+  /**
+   * v9s.169 · 盾面滚转（rad，绕盾面法线；+ = 盾板上沿倒向角色右侧）。
+   *
+   * v9s.131 的盾面反解把「盾板上轴」钉死成世界上，于是盾永远竖直 ——
+   * 「歪盾挡斜上劈」「盾面下压拍地」这两种读法根本写不出来。这条通道是目标姿态的
+   * 第三个自由度：yaw 已有 `shieldSweep`、pitch 沿用 `bladePitchOff`，补上 roll。
+   * 缺省 0 = 逐帧等于旧行为。
+   */
+  'shieldRoll',
+  /**
+   * v9s.169 · 盾面朝向跟随左小臂的比例（0..1）。
+   *
+   * 旧反解的基准前向固定成「躯干水平前方」并把 y 压平：手臂往哪顶都不改变盾面，
+   * 剪辑里的 armRYaw / bodyYaw 全被抵消（v9s.150 只能另开 `shieldSweep` 打补丁）。
+   * 0 = 旧行为（朝躯干正前）；1 = 盾面法线跟小臂走（举盾挡上 / 斜挡读得出来）。
+   */
+  'shieldFollow',
+  /**
+   * v9s.166 · 髋 / 膝（rad）。此前腿部姿态完全由步态与「空中硬编码」决定，
+   * 剪辑只能摆上半身 —— 于是俯冲砍无论怎么调，两条腿都保持着起跳时的默认蜷姿，
+   * 读起来像「上半身在空中收刀、下半身还挂在原地」。
+   *
+   * 符号沿用骨架约定（与 `gait.legR.pitchX` 同向）：
+   *  - `hipR` / `hipL`：**负 = 大腿前摆（抬膝）**，正 = 向后蹬；
+   *  - `kneeR` / `kneeL`：**正 = 小腿后折**（屈膝），0 = 伸直。
+   * 与手臂一样是「相对基础步态的绝对值」：写了就接管该腿，没写（缺省）保持原行为。
+   *
+   * 左右分开给是必需的：俯冲砍落地是「一前一后错开」的，两腿同时对称会读成蛙跳。
+   */
+  'hipR',
+  'hipL',
+  'kneeR',
+  'kneeL',
 ] as const;
 
 export type PoseChannel = (typeof POSE_CHANNELS)[number];
 
+/**
+ * v0.9.337 · **非姿态通道**：写的是表现参数，不是关节角。
+ *
+ * 为什么和 `POSE_CHANNELS` 分成两族而不是混在一张表里：
+ *
+ *  - 姿态通道有「语义 → 骨骼」的翻译（每个骨架一套 solver），非姿态通道没有 ——
+ *    它们由**唯一的消费点**直接读（`fx.flash` → 材质发光），换个骨架甚至换个引擎
+ *    也还是同一个数。混在一张表里，将来接四足时会逼着四足 solver 实现一遍
+ *    「受击闪白」这种和骨架无关的东西。
+ *  - 姿态通道受 `weaponScale` / `bodyScale` 缩放（离身体越远幅度越大），
+ *    非姿态通道**不该被缩放**：闪白强度乘 0.9 没有任何物理意义。
+ *
+ * 共同点是「作者写在剪辑里、按 `t` 插值、缺省 0」—— 所以采样 / 校验 / 混合
+ * 全部共用一条路（`samplePoseClip` 遍历两族的并集）。
+ */
+export const FX_CHANNELS = [
+  /**
+   * 自发光强度（0..1，乘 `hurt.flashColor`）。受击闪白。
+   *
+   * 以前它由 `applyHurt` 直接 `m.emissive.copy(hurtColor).multiplyScalar(...)` ——
+   * 动画层写材质，等于绕开层权重、快照、跨骨架缩放。现在它是一条通道：
+   * 动画层只写 `AnimPose.fx.flash`，由帧尾**唯一**的材质桥落盘。
+   *
+   * 缺省 0 = 不发光（与旧行为逐位一致：不受击时每帧写 0）。
+   */
+  'flash',
+] as const;
+
+export type FxChannel = (typeof FX_CHANNELS)[number];
+
+/** 所有可采样通道（姿态 + 非姿态）。采样 / 校验 / 「这条剪辑写了什么」都走它。 */
+export const ALL_CHANNELS: readonly (PoseChannel | FxChannel)[] = [
+  ...POSE_CHANNELS, ...FX_CHANNELS,
+];
+
 /** 一段完整姿态（通道子集）。 */
-export type PoseFrame = Partial<Record<PoseChannel, number>>;
+export type PoseFrame = Partial<Record<PoseChannel | FxChannel, number>>;
 
 export type PoseEase = 'linear' | 'in' | 'out' | 'inOut';
 
@@ -125,6 +224,19 @@ export type PoseKey = {
   /** 本帧 → 下一帧的缓动，缺省 linear */
   ease?: PoseEase;
   pose: PoseFrame;
+  /**
+   * v0.9.333 · 本帧上的**标记**（离散事实，见 `clip-marks.ts`）。
+   *
+   * 播到这一帧时「发生过什么」：`cast.fire`（该放火球了）、`sfx.blade-air`（该出风声）、
+   * `swing.hit`（判定窗口起）。
+   *
+   * 三条约束（都由 `validateClipMarks` 锁住）：
+   *  - 名字必须 `<域>.<名>` 全小写 —— 强制命名空间才能「按域订阅、未登记就丢」；
+   *  - 同一帧同一名字只写一次；
+   *  - **只描述事实，不写意图**。`cast.fire` 行，`spawnFireball()` 不行 ——
+   *    后者会让动作数据变成逻辑的调用方，耦合就是这么长出来的。
+   */
+  marks?: string[];
 };
 
 /**
@@ -165,13 +277,9 @@ export type PoseClip = {
 };
 
 /** 采样结果：每个通道都有值（缺省 0），调用方不用再判空。 */
-export type PoseSample = Record<PoseChannel, number>;
+export type PoseSample = Record<PoseChannel, number> & Record<FxChannel, number>;
 
 const EPS = 1e-9;
-
-function clamp(v: number, lo: number, hi: number): number {
-  return v < lo ? lo : v > hi ? hi : v;
-}
 
 export function clamp01(v: number): number {
   return clamp(Number.isFinite(v) ? v : 0, 0, 1);
@@ -185,9 +293,16 @@ function easeValue(kind: PoseEase, t: number): number {
   return k;
 }
 
-function emptySample(): PoseSample {
+/**
+ * 全零采样（每个通道都有值）。
+ *
+ * **导出**是为了让「兜底采样」不再各自抄一份通道表：`swing-pose.ts` 里那份副本
+ * 在加 `flash` 时就漏了一格（v0.9.337），类型检查逮住的 —— 但下次不一定。
+ * 通道表只能有一个来源。
+ */
+export function emptyPoseSample(): PoseSample {
   const out = {} as PoseSample;
-  for (const c of POSE_CHANNELS) out[c] = 0;
+  for (const c of ALL_CHANNELS) out[c] = 0;
   return out;
 }
 
@@ -198,7 +313,7 @@ function emptySample(): PoseSample {
  * 重复时间戳（作者手滑）也不会除零 —— 但仍然建议用 `validatePoseClip` 拦掉。
  */
 export function samplePoseClip(clip: PoseClip, t: number): PoseSample {
-  const out = emptySample();
+  const out = emptyPoseSample();
   const keys = clip?.keys ?? [];
   if (keys.length === 0) return out;
   const time = clamp01(t);
@@ -209,7 +324,7 @@ export function samplePoseClip(clip: PoseClip, t: number): PoseSample {
   const span = b.t - a.t;
   const raw = span > EPS ? (time - a.t) / span : 0;
   const u = easeValue(a.ease ?? 'linear', raw);
-  for (const c of POSE_CHANNELS) {
+  for (const c of ALL_CHANNELS) {
     const va = a.pose[c] ?? b.pose[c] ?? 0;
     const vb = b.pose[c] ?? a.pose[c] ?? 0;
     out[c] = va + (vb - va) * u;
@@ -270,7 +385,7 @@ export function validatePoseClip(clip: PoseClip): string[] {
     if (!k.pose || typeof k.pose !== 'object') errs.push(`keys[${i}].pose 缺失`);
     else {
       for (const [name, v] of Object.entries(k.pose)) {
-        if (!(POSE_CHANNELS as readonly string[]).includes(name)) {
+        if (!(ALL_CHANNELS as readonly string[]).includes(name)) {
           errs.push(`keys[${i}].pose.${name} 不是合法通道`);
         } else if (typeof v !== 'number' || !Number.isFinite(v)) {
           errs.push(`keys[${i}].pose.${name} 不是有限数`);
@@ -281,10 +396,36 @@ export function validatePoseClip(clip: PoseClip): string[] {
       errs.push(`keys[${i}].ease=${k.ease} 非法`);
     }
   });
+  // 标记的校验在 `clip-marks.ts`（词汇表 + 同帧去重）；从这里委托出去，
+  // 让「一条剪辑是否合法」只有一个入口，配置作者不会漏掉另一半。
+  errs.push(...validateClipMarks(clip));
   return errs;
 }
 
 /** 一条剪辑是否覆盖了某个通道（调试面板 / 验收用来判断数据是否真的在驱动）。 */
-export function clipHasChannel(clip: PoseClip, channel: PoseChannel): boolean {
+export function clipHasChannel(clip: PoseClip, channel: PoseChannel | FxChannel): boolean {
   return (clip?.keys ?? []).some((k) => typeof k.pose[channel] === 'number');
+}
+
+/**
+ * v0.9.332 · 「武器挂点」通道族：剑身仰角 / 刃面滚转 / 盾面朝向。
+ *
+ * 与身体通道的区别是**它们必须整体接管或整体不接管**：这些通道由 rig 反解成
+ * 挂点的世界朝向，只要写了一个（哪怕写成 0），反解就会把武器从「待机 / 站姿」
+ * 切到「按剪辑的目标姿态」。只写一半（比如给了 bladePitch 却没给 bladePitchOff）
+ * 会让盾面按目标姿态反解、剑身按剪辑角 —— 那正是「手在动、武器不跟」的来源。
+ *
+ * 所以调用方问的不是「有没有 bladePitch」，而是「这一族有没有被作者表态」。
+ */
+export const BLADE_CHANNELS = [
+  'bladePitch', 'bladePitchOff',
+  'bladeTwist', 'bladeTwistOff',
+  'bladeTilt', 'bladeTiltOff',
+  'bladeYaw', 'bladeYawOff',
+  'shieldSweep', 'shieldRoll', 'shieldFollow',
+] as const;
+
+/** 剪辑是否表态要接管武器挂点（见 `BLADE_CHANNELS`）。 */
+export function clipHasBladeChannels(clip: PoseClip): boolean {
+  return BLADE_CHANNELS.some((c) => clipHasChannel(clip, c));
 }

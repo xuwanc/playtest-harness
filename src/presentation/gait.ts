@@ -1,4 +1,8 @@
-import type { GaitViewConfig, IdleStanceViewConfig } from '../core';
+import type {
+  GaitViewConfig, IdleStanceRelaxedViewConfig, IdleStanceViewConfig,
+} from '../core';
+// 只借类型：`footIntents` 返回的标签是姿态词汇，但步态解算不依赖姿态表示的运行时。
+import type { FootModes } from './anim/pose';
 
 /**
  * 程序化步态解算器（Overgrowth 式思路），纯函数：无 THREE、无本地时间、无随机。
@@ -46,9 +50,37 @@ export type GaitInput = {
   /** v9s.43：前向驱动符号 −1..1（由 `slewDirSign` 逐帧推进），省略 = 按 localForward 的正负取 ±1。
    *  见 `dirDrive`：|dirF| < 1 表示「正在换向」，前后摆幅按该值淡出，腿不会一帧镜像过去。 */
   dirF?: number;
+  /**
+   * v0.9.318 · 本帧的横向站距（米 / 脚），0 = 不加。
+   *
+   * 由调用方按需给（攻击期 = `view.gait.stanceWidth × attackBlend`，其他情形 0），
+   * 不做成 cfg 是因为**走路 / 待机不吃它**：那两路的世界姿态有 golden 逐帧锁着，
+   * 而用户报的「双腿并拢」只在攻击的合成跨步里看得出来（走路时腿在快速交替）。
+   * 等走路确实要看得出站距时，再把调用方的权重放开即可，解算器不用改。
+   */
+  stanceW?: number;
   /** v9s.43：右向驱动符号 −1..1，同上（侧摆 / 交叉步 / 侧倾共用） */
   dirR?: number;
   grounded: boolean;
+  /**
+   * v0.9.372 · **停步站姿**：脚前后距离（米 / 单脚），>0 时覆盖 `stride` 推导。
+   *
+   * 给出它等于说「这一帧不是按位移走，而是按一个站姿解」：`wF` 强制为 1（前后跨步）、
+   * 速度被忽略。配合 `ampScale = 0` 就得到「两脚一前一后、膝盖不抬、重心不晃、不摆臂」
+   * —— 也就是待机斜跨站姿，但由**同一个解算器**产出，不再是第二套手调腿角。
+   *
+   * 为什么必须同源：以前待机是另一套 FK 腿角，用 `mixIdleStance` 按权重插值过来，
+   * 中间那几十帧脚既不在步态解上、也不在站姿解上，会浮空 4~5cm（实测右足 45mm × 20 帧）。
+   */
+  reachOverride?: number;
+  /**
+   * v0.9.372 · 摆幅缩放 0..1，乘在算出来的 `amp` 上。
+   *
+   * 停步站姿取 0：膝盖抬升 / 骨盆摇摆 / 摆臂全部按 0 输出，而脚的前后位置仍由
+   * `reachOverride` 决定 —— 这两件事在旧代码里被 `amp` 一个量绑死，所以只能靠
+   * 「换一套腿角」来做站姿。
+   */
+  ampScale?: number;
 };
 
 export type LegPose = {
@@ -61,8 +93,8 @@ export type LegPose = {
 };
 
 export type GaitPose = {
-  legL: LegPose;
   legR: LegPose;
+  legL: LegPose;
   /** 骨盆侧移（米，身体局部 +X） */
   pelvisX: number;
   /** 骨盆起伏（米，>= 0 抬起） */
@@ -72,8 +104,8 @@ export type GaitPose = {
   /** 上半身侧倾（rad，叠加到 bob.rotation.z） */
   sideLean: number;
   /** 左 / 右臂前后摆（rad） */
-  armL: number;
   armR: number;
+  armL: number;
   /** 诊断：侧移权重 0..1 */
   strafe: number;
   /** 诊断：后退权重 0..1 */
@@ -82,10 +114,10 @@ export type GaitPose = {
 
 function idle(): GaitPose {
   return {
-    legL: { pitchX: 0, rollZ: 0, kneeX: 0 },
     legR: { pitchX: 0, rollZ: 0, kneeX: 0 },
+    legL: { pitchX: 0, rollZ: 0, kneeX: 0 },
     pelvisX: 0, pelvisY: 0, pelvisRoll: 0, sideLean: 0,
-    armL: 0, armR: 0, strafe: 0, backward: 0,
+    armR: 0, armL: 0, strafe: 0, backward: 0,
   };
 }
 
@@ -149,6 +181,75 @@ export function backStrafeKeep(
   if (forwardRatio >= start) return 1;
   const t = clamp((start - forwardRatio) / (start - full), 0, 1);
   return 1 - t * t * (3 - 2 * t);
+}
+
+/* -------------------------------------------------------------------------- *
+ * 斜向：前后轴摆幅要按「沿移动轴的行程」定，不按份额分摊
+ * -------------------------------------------------------------------------- *
+ * 支撑脚的行程是**沿移动方向**的物理量：根节点每走 `2·reach`，脚相对根节点就得后退
+ * `2·reach`，否则那一步必然在地上蹭（滑步 = 位移差）。
+ *
+ * 这件事由两笔凑成（`solveGait`）：
+ *
+ *   · 前后轴 `wF × cosθ`（θ = 移动方向与**下盘前向**的夹角）
+ *   · 左右轴 `wS × sideWeight × sinθ`（`sideWeight` 是侧移的等效跨距系数）
+ *
+ * 旧写法把 `af / (af + ar)` 与 `ar / (af + ar)` 当权重（和 = 1），看着像「总摆幅守恒」，
+ * 但两轴摆幅是**矢量**，只有在某一轴为 0 时「和 = 1」才等于「长度 = 1」。更要命的是
+ * 前后项拿到的是 `cosθ / (cosθ + sinθ)` 而不是 `cosθ` —— **角度差被平方压了一倍**：
+ * θ = 15° 时余弦只该损失 3.5%，旧式给 0.784，沿移动轴只剩 0.80（实测 `v0.9.365`）。
+ *
+ * 这里反解：让两笔之和等于 1，即
+ *
+ *   `wF = (1 − wS · sideWeight · sinθ) / cosθ`
+ *
+ * 只动前后轴这一笔 —— 左右轴（`wS`）还喂着骨盆侧倾 / 重心侧移 / 摆臂，改了会连带
+ * 半身子姿态，而它本来就不是欠账的那一笔。夹在 `[旧值, 1]`：
+ *
+ *  · 不减少（任何情况下都不会比旧式更小，斜向只会迈得更开）；
+ *  · 不超过 1（`wF > 1` 意味着前伸超过半步预算，腿会被拉直）。
+ *
+ * ## 三处「不补」的门（都是量出来的，不是保险）
+ *
+ * | 门 | 条件 | 为什么 |
+ * | --- | --- | --- |
+ * | 后退 | `localForward ≤ 0` | `backKeep` 已把侧向整笔并入前后轴（`wS → 0`、`wF → 1`），不欠；掉头时 `localRight` 是暂态 |
+ * | 低速 | `u < 0.75`（0.95 满） | 起步 / 刹停那几帧速度矢量在扫，补它等于在方向不稳时放大抬腿弧线 |
+ * | 纯侧移 | 侧向占比 > 0.5（0.65 归零） | 那一档 `footSwing` 已满权重接管（角差 ≥ 28°），FK 补它只会在「横移起步」制造一次落点跳变 |
+ *
+ * 去掉任何一条都会在 `travel-trace` 上留下读数：后退段浮脚 69 → 77 帧、空中被拽
+ * 2 → 4 帧（#104 / #114），或横移段新增一次 387mm 的单帧被拽（#211）。
+ *
+ * 直走（`ar = 0`）**逐位返回旧值** —— 它是线上最常见的路径，任何末位抖动都会推翻
+ * 全部 golden。生效区间就是「IK 让位」的那一段（角差 8°~28°，`footSwing` 只把权重
+ * 推到 0.36，剩下 64% 靠这一笔）。
+ */
+export function alongMoveForwardWeight(o: {
+  /** |局部前向速度| / |局部侧向速度|（下盘坐标系，米/秒） */
+  af: number; ar: number;
+  /** 本帧侧移权重（已含 `backKeep`） */
+  wS: number; sideWeight: number;
+  /** 旧式给出的前后权重 —— 返回值不会比它小 */
+  wFOld: number;
+  /** 速度比 `speed / moveSpeed`（0..1，缺省 1） */
+  u?: number;
+  /** 是否在前进半平面（缺省 true） */
+  forward?: boolean;
+}): number {
+  const { af, ar, wS, sideWeight, wFOld, u = 1, forward = true } = o;
+  if (!forward || !(ar > EPS) || !(af + ar > EPS)) return wFOld;
+  const sp = clamp((u - 0.75) / 0.2, 0, 1);
+  if (sp <= 0) return wFOld;
+  const len = Math.hypot(af, ar);
+  const cosT = af / len;
+  if (!(cosT > 0.15)) return wFOld;
+  const share = ar / len;
+  const want = (1 - wS * sideWeight * share) / cosT;
+  const up = clamp((share - 0.08) / 0.22, 0, 1);
+  const down = clamp((share - 0.5) / 0.15, 0, 1);
+  const s = (up * up * (3 - 2 * up)) * (1 - down * down * (3 - 2 * down))
+    * sp * sp * (3 - 2 * sp);
+  return wFOld + (Math.min(1, Math.max(wFOld, want)) - wFOld) * s;
 }
 
 /* -------------------------------------------------------------------------- *
@@ -304,18 +405,56 @@ export function slewHipTarget(
 }
 
 export function solveGait(input: GaitInput, cfg: GaitViewConfig): GaitPose {
-  if (!input.grounded || input.speed < EPS) return idle();
+  const legLenForW = Math.max(input.legLength, 0.2);
+  /**
+   * v0.9.318 · **横向站距**（米 / 脚）：每只脚相对自己那侧髋再外展多少。
+   *
+   * 之前 `footX` 只有在**侧移**（`wS`）时才有横向分量，直走 / 攻击（合成驱动是
+   * 前冲为主）时 `footX = 0` —— 两只脚都落在各自髋的正下方，而 voxel 的髋间距只有
+   * `bodyW − limbThickness`（瘦高 0.24m），方块腿直径 0.1m：正面看两腿之间只剩 2cm，
+   * 前后一错开就互相挡住，读作「双腿并拢、糊成一条」（用户 2026-11-18 实机）。
+   *
+   * 站距按「米」给而不是按弧度：换体型（腿长 0.4 ~ 0.74）时世界宽度一致，
+   * 不会瘦高角色张成劈叉、短腿角色又并在一起。
+   */
+  const stanceW = Math.max(0, Number.isFinite(input.stanceW) ? (input.stanceW as number) : 0);
+  const stRoll = stanceW > 1e-4 ? Math.asin(clamp(stanceW / legLenForW, -0.9, 0.9)) : 0;
+  // 脚外展后髋→脚变长；站姿本来就没膝余量（dip 0.975），不补会解成直棍。
+  // 需要降的高度 = h − sqrt(h² − w²) ≈ w² / 2h，h 取站姿髋高（0.975 腿长）。
+  const stSinkH = Math.max(0.1, legLenForW * 0.975);
+  const stSink = stanceW > 1e-4
+    ? stSinkH - Math.sqrt(Math.max(1e-6, stSinkH * stSinkH - stanceW * stanceW))
+    : 0;
+
+  // v0.9.372：停步站姿（`reachOverride`）要在「速度闸」之前读 —— 站姿是**速度 0 时
+  // 仍要解**的，旧写法在 `speed < EPS` 处直接返回 `idle()`，于是「停稳」与「站姿」
+  // 之间必然接在一条断崖上（脚会从步态解硬切到垂直腿，再混到斜跨）。
+  const reachO = Math.max(0, Number.isFinite(input.reachOverride) ? (input.reachOverride as number) : 0);
+  const ampScale = clamp(Number.isFinite(input.ampScale) ? (input.ampScale as number) : 1, 0, 1);
+  if (!input.grounded || (input.speed < EPS && reachO <= EPS)) {
+    const base = idle();
+    if (stRoll > 0) {
+      // 脚往各自外侧（legR 在 −X 侧、legL 在 +X 侧）
+      base.legR.rollZ = -stRoll;
+      base.legL.rollZ = stRoll;
+      base.pelvisY = -stSink;
+    }
+    return base;
+  }
 
   const u = input.speed / Math.max(input.moveSpeed, EPS);
   const legLen = Math.max(input.legLength, EPS);
 
   // v9e：脚前伸距离（米）。有物理步幅时取 stride × reachRatio（0.25 = 零滑步），
   // 拿不到步幅（攻击等效驱动）才退回「摆幅随速度」的旧估算，保证 v8d 的攻击下盘观感不变。
-  const reach = input.stride > EPS
-    ? input.stride * cfg.reachRatio
-    : Math.min(cfg.maxAmp, u * cfg.strideGain) * legLen;
+  // v0.9.372：`reachOverride` 直接接管这一项 —— 站姿的「一脚前一脚后」就是它。
+  const reach = reachO > EPS
+    ? reachO
+    : input.stride > EPS
+      ? input.stride * cfg.reachRatio
+      : Math.min(cfg.maxAmp, u * cfg.strideGain) * legLen;
   /** 摆幅（rad 等效），只用于抬膝 / 重心 / 摆臂等次级动作 */
-  const amp = Math.min(cfg.maxAmp, reach / legLen);
+  const amp = Math.min(cfg.maxAmp, reach / legLen) * ampScale;
   /**
    * 脚可达半径（米）：髋转角的几何上限。超出即钳制（钳制段必然有滑步，只在冲刺时发生）。
    * 1.25 rad（72°）是两骨 IK 仍能完全复现 FK 脚位的上限 —— 再大时摆动末期
@@ -340,8 +479,14 @@ export function solveGait(input: GaitInput, cfg: GaitViewConfig): GaitPose {
     cfg.backStrafeStartDeg,
     cfg.backStrafeFullDeg,
   );
-  const wS = (ar / sum) * backKeep;
-  const wF = (af / sum) + (ar / sum) * (1 - backKeep);
+  const wS = reachO > EPS ? 0 : (ar / sum) * backKeep;
+  const wFOld = (af / sum) + (ar / sum) * (1 - backKeep);
+  // 斜向补前后轴（见 `alongMoveForwardWeight` 的模块注释：公式 + 三处不补的门）。
+  // v0.9.372：站姿恒走纯前后轴（`wF = 1`）—— 静止时 `localForward/Right` 都是 0，
+  // 按权重算会得到 `wF = 0`，脚就停在髋正下方，`reachOverride` 等于白给。
+  const wF = reachO > EPS ? 1 : alongMoveForwardWeight({
+    af, ar, wS, sideWeight: cfg.sideWeight, wFOld, u, forward: input.localForward > 0,
+  });
   // v9s.43：符号用驱动量（可由骨架层按 slewDirSign 平滑），省略时退回硬符号。
   // `dirDrive` 只是形状映射：|x|=1 时与旧的 ±1 逐位相同，只有换向途中才衰减摆幅。
   const dirF = dirDrive(input.dirF ?? (input.localForward >= 0 ? 1 : -1)); // 前进 +1 / 后退 -1
@@ -349,60 +494,161 @@ export function solveGait(input: GaitInput, cfg: GaitViewConfig): GaitPose {
 
   const halfStride = reach;
 
-  /** 脚偏移 → 髋关节角：用 asin 反解，保证「渲染出来的脚」水平位移真的等于设计值。
-   *  线性近似（footLen / legLen）在 50° 以上会少算约 15%，那部分就是残余滑步。 */
-  const legAngle = (foot: number): number => Math.asin(clamp(foot, -maxFoot, maxFoot) / legLen);
+  /**
+   * v0.9.372 · 抬膝 / 骨盆起伏另乘一个**速度**因子（`u ≥ 1/3` 时恒为 1，正常步速逐位不变）。
+   *
+   * 起因：减速尾段 `stride` 是上一帧的（还很大）、`amp` 也跟着大，而速度已经趋零 ——
+   * 于是「人已经站住了、脚还按大步幅抬着」，实测停步后右脚离地 42mm 达 20 帧。
+   * 抬膝与骨盆起伏是「迈步的活力」，没有速度就不该有；`reach`（脚前伸）必须继续
+   * 跟 stride —— 那是物理量，动了就滑步（支撑脚会在地上蹭）。
+   */
+  const kneeAmp = amp * Math.min(1, u * 3);
+
+  /**
+   * v0.9.373 · **支撑相基础屈膝**（rad）。0 = 旧行为（支撑腿完全伸直）。
+   *
+   * 起因：把 `ik.enabled` 一关，走路立刻变成「直腿摆钟」—— 同一剧本实测
+   *   · ARM：`|ik.enabled=false|` 时 FK 膝角只有 0.00~0.49rad，髋照常摆 ±1.09；
+   *   · 开 IK 时膝角 0.60~2.23rad，全是 `applyFootIK` 两骨反解补出来的。
+   * 也就是说「腿该有多弯」被 IK **独家承包**：支撑相 `lift = 0` → `kneeX = 0`，
+   * 解算器只解了「脚在哪」，没解「腿要多弯才够得着」。IK 一关，腿没有形状。
+   *
+   * 现在屈膝回到解算器：
+   *   · 支撑相膝角 = `supportKnee`，摆动相仍由 `kneeLift × lift` 抬起（两者按 `lift` 交叉）；
+   *   · 髋 / 膝角按**有效腿长** `d = legLen·cos(knee/2)` 反解 —— 膝一弯腿就短，
+   *     若还用 `legLen` 当分母，脚会被抬离地面；
+   *   · 骨盆同步下沉 `legLen − min(两腿的髋高)`，于是脚**仍精确落在设计位置**。
+   *
+   * 三条式子在 `supportKnee = 0` 时逐位退化成旧式（`d = legLen`、下沉 = 0），
+   * 所以这是个可 A/B 的旋钮，不是重写。
+   */
+  const kneeBase = clamp(Number.isFinite(cfg.supportKnee) ? (cfg.supportKnee as number) : 0, 0, 1.6);
 
   /** side: -1 左腿 / +1 右腿；两腿相位差 π。 */
-  function solveLeg(p: number, side: number): LegPose {
+  function solveLeg(p: number, side: number): { pose: LegPose; hipH: number; sink: number } {
     const off = footOffset(p, cfg.plantLock);
     const lift = liftWeight(p);
 
     // 前后轴：脚偏移 → 髋俯仰（rotation.x 正使脚向后，故取负号）
     const footZ = dirF * wF * halfStride * off;
-    const pitchX = -legAngle(footZ);
 
     // 左右轴：领先腿 = 移动方向那一侧；摆动相额外跨过中线（交叉步）
     const lead = side * dirR > 0 ? 1 : -1;
     const sideScale = 1 + lead * cfg.crossStep * 0.45;
     const crossOut = dirR * lead * cfg.crossStep * halfStride * 0.4 * lift;
     const footX = dirR * wS * halfStride * cfg.sideWeight * sideScale * off + crossOut * wS;
-    const rollZ = legAngle(footX);
+    const footLen = Math.sqrt(footZ * footZ + footX * footX);
 
-    // 膝：摆动相抬起；侧移的领先腿多弯一点（跨步更明显）
-    // v9s.43：领先量改成 `0.1 × (1 + side·dirR)` —— |dirR|=1 时与旧写法（领先 0.2/跟随 0）
-    // 逐位相同，但换向途中连续穿过 0.1，抬膝不会随 lead 的符号在一帧里跳一格。
-    const kneeX = cfg.kneeLift * lift * amp * (0.55 + 0.25 * wF + 0.1 * wS * (1 + side * dirR));
-    return { pitchX, rollZ, kneeX };
+    /**
+     * 膝角：支撑相基础屈膝（`supportKnee`）+ 摆动相抬起，两者按 `lift` 交叉。
+     * `supportKnee = 0` 时逐位等于旧式（支撑相 0、摆动相 `kneeLift × lift`）。
+     *
+     * v9s.43：领先量是 `0.1 × (1 + side·dirR)` —— |dirR|=1 时与旧写法（领先 0.2/跟随 0）
+     * 逐位相同，但换向途中连续穿过 0.1，抬膝不会随 lead 的符号在一帧里跳一格。
+     */
+    const kneeSwing = cfg.kneeLift * lift * kneeAmp * (0.55 + 0.25 * wF + 0.1 * wS * (1 + side * dirR));
+    /**
+     * v0.9.377：支撑屈膝按 `ampScale` 加权，而不是按相位的 `lift`。
+     *
+     * 站姿的相位停在 `kπ`，那里 `lift = liftWeight(kπ) = 0.5` —— 用 `(1 − lift)` 的话
+     * 「站姿屈膝」永远只兑现一半，调 `supportKnee` 得按两倍猜。行走时 `ampScale = 1`，
+     * 这一项逐位等于旧式；站姿（`ampScale = 0`）则拿到完整的 `kneeBase`。
+     */
+    const kneeX = kneeBase * (1 - lift * ampScale) + kneeSwing;
+    /**
+     * 有效腿长（髋→踝直线）：膝弯了腿就短。`kneeBase = 0` 时**精确等于** `legLen`，
+     * 于是下面的角度 / 髋高全部逐位退化成旧式。
+     */
+    const dLeg = kneeBase > 1e-6
+      ? Math.max(legLen * 0.35, legLen * Math.cos(Math.min(kneeX, 2.4) / 2))
+      : legLen;
+
+    /**
+     * 脚偏移 → 髋关节角：用 asin 反解，保证「渲染出来的脚」水平位移真的等于设计值。
+     * 线性近似（foot / legLen）在 50° 以上会少算约 15%，那部分就是残余滑步。
+     * 分母是**本帧有效腿长** `dLeg`，不是 `legLen` —— 膝弯了腿就短，还用全长会把脚抬离地。
+     */
+    const lim = Math.min(maxFoot, dLeg * 0.999);
+    const angleOf = (foot: number): number => Math.asin(clamp(foot, -lim, lim) / dLeg);
+    const pitchX = -angleOf(footZ);
+    const rollZ = angleOf(footX);
+
+    /**
+     * 这条腿「屈膝让骨盆让出多少高度」= 同样脚位下，伸直腿与屈膝腿的髋高之差。
+     *
+     * 不能写成 `legLen − 髋高`：伸直腿在脚前伸 `foot` 时髋高本来就是
+     * `sqrt(legLen² − foot²)`（脚伸得越远、髋越低），减掉它会把这段几何差
+     * 一起算成下沉 —— 实测骨盆被多拽下去 16cm。
+     */
+    const hStraight = Math.sqrt(Math.max(0, legLen * legLen - footLen * footLen));
+    const hipH = Math.sqrt(Math.max(0, dLeg * dLeg - footLen * footLen));
+    return { pose: { pitchX, rollZ, kneeX }, hipH, sink: Math.max(0, hStraight - hipH) };
   }
 
   const p = ((input.phase % TAU) + TAU) % TAU;
-  const legL = solveLeg(p, -1);
-  const legR = solveLeg((p + Math.PI) % TAU, 1);
+  const solvedR = solveLeg(p, -1);
+  const solvedL = solveLeg((p + Math.PI) % TAU, 1);
+  const legR = solvedR.pose;
+  const legL = solvedL.pose;
+  /**
+   * 骨盆为「支撑腿弯了」让出的高度：取两腿下沉量的**较小**者 —— 支撑腿是较直的那条，
+   * 摆动腿弯得更多、需要的下沉更大，若跟着它走整个人会被拽下去。
+   */
+  const kneeSink = kneeBase > 1e-4
+    ? Math.min(solvedR.sink, solvedL.sink)
+    : 0;
 
   // 重心：朝支撑脚侧移（cos p）、摆动相抬起（lift）、侧移时朝反方向压（离心）
   const cosP = Math.cos(p);
   const lift = liftWeight(p);
   const pelvisX = -cfg.comSway * amp * cosP * (0.6 * wF + 0.8 * wS)
     - dirR * cfg.comSway * amp * wS * 0.45;
-  const pelvisY = cfg.comBob * lift * amp;
+  // v0.9.372：同样跟速度（理由见 `kneeAmp`）—— 减速尾段骨盆还在按大步幅起伏，
+  // 整条腿被吊起来。`u ≥ 0.5` 时 `kneeAmp === amp`，满速逐位不变。
+  // v0.9.373：再减去 `kneeSink` —— 支撑腿屈膝后腿变短，骨盆必须跟着降，
+  // 否则脚被吊在空中（`supportKnee = 0` 时该值为 0，逐位等于旧式）。
+  const pelvisY = cfg.comBob * lift * kneeAmp - kneeSink;
   const pelvisRoll = dirR * cfg.hipLean * amp * wS * cosP * 0.6;
   const sideLean = dirR * cfg.hipLean * amp * wS * (0.45 + 0.25 * cosP);
 
   // 手臂：与腿对侧摆，前进/后退随 dirF 反号，侧移保留小幅摆臂
   const armSw = cfg.armSwing * amp * cosP * (wF * dirF + 0.3 * wS);
-  const armL = armSw;
-  const armR = -armSw;
+  const armR = armSw;
+  const armL = -armSw;
 
+  /**
+   * v0.9.318 · 站距叠在步态解之上（摆动 / 支撑都保留各自相对髋的偏移，整体再外展）。
+   *
+   * 侧移（`wS`）时**按比例收掉**：横移本身就把脚甩到自己那一侧（`footX` 那一项能到
+   * `reach × sideWeight` ≈ 0.2m），再叠满 6cm 站距腿就不够长了 —— `travel-trace`
+   * 实测 standard 横移第 203 帧 `dip` 从 0.972 顶到 0.998（腿解成直棍）。
+   * 侧移的横向空间是自己给的，不需要站距再去撑。
+   */
+  const stK = stRoll > 0 ? Math.max(0, 1 - 1.3 * clamp(wS, 0, 1)) : 0;
+  if (stK > 0) {
+    legR.rollZ -= stRoll * stK;
+    legL.rollZ += stRoll * stK;
+  }
   return {
-    legL, legR, pelvisX, pelvisY, pelvisRoll, sideLean, armL, armR,
+    legR, legL, pelvisX, pelvisY: pelvisY - stSink * stK, pelvisRoll, sideLean, armR, armL,
     strafe: wS,
     backward: dirF < 0 ? wF : 0,
   };
 }
 
 /* -------------------------------------------------------------------------- *
- * v9n · 停步收相：让最后一个步相自然走到「双脚并拢」再淡入待机
+ * v9n · 停步收相（v0.9.310 起**已无调用**，停步改为「冻结 + 起步重置」）
+ * -------------------------------------------------------------------------- *
+ * 下面这三个函数（`nextFeetTogetherPhase` / `solveStopGait` / `stopGaitPhase`）
+ * 曾是停步的主力：把相位从冻结点扫到并拢点、摆幅同步淡出。
+ *
+ * v0.9.310 把整段删掉了，理由见 `movement.ts` 第 11 步：
+ *  相位推进 = 脚相对身体的位移，任何「多推 / 少推」都是滑步，
+ *  而停稳时 amp 本来就归零（相位是退化的），所以「推到某处」没有收益。
+ * 现在停步只冻结，起步时把相位硬重置到并拢点。
+ *
+ * 函数保留是因为 `gait-stop.test.ts` 仍在测它们的几何性质（纯函数、零副作用），
+ * 且下一版若要「停稳姿势」可能还要用；再造调用点之前不要删。
  * -------------------------------------------------------------------------- *
  * Core 的 gaitPhase 只在有位移时推进（frameDist / stride）。松手后速度指数衰减，
  * 位移趋近 0 → 相位冻结；但 solveGait 只要 speed >= EPS 就仍按这个冻结相位输出姿态，
@@ -438,18 +684,40 @@ export function nextFeetTogetherPhase(phase: number): number {
  * 停步过渡姿态：纯函数，输入仍是 GaitInput + 显式过渡状态，不引入本地时间 / 随机。
  * 相位用 smoothstep 推进（两端速度为 0，与待机无缝衔接）；
  * speed 与 stride 同系数淡出 → reach / amp / 抬膝 / 重心全部同步收拢。
+ *
+ * v0.9.306：`phaseOverride` 用来接**Core 自己扫出来的相位**（`gaitStandT`）。
+ * 一旦 Core 接管，姿态与落脚 IK 必须吃同一个数 —— 本模块再插值一次就是双重扫相，
+ * 脚会多走半步。传了它就不算 `stopGaitPhase`。
  */
-export function solveStopGait(input: GaitInput, cfg: GaitViewConfig, stop: StopBlend): GaitPose {
+export function solveStopGait(
+  input: GaitInput,
+  cfg: GaitViewConfig,
+  stop: StopBlend,
+  phaseOverride?: number,
+): GaitPose {
   const t = clamp(stop.progress, 0, 1);
   if (t >= 1 || input.speed < EPS) return idle();
-  const e = t * t * (3 - 2 * t);
-  const fade = 1 - e;
+  const fade = 1 - t * t * (3 - 2 * t);
   return solveGait({
     ...input,
-    phase: stop.phase0 + (stop.phaseEnd - stop.phase0) * e,
+    phase: phaseOverride ?? stopGaitPhase(stop),
     speed: input.speed * fade,
     stride: input.stride * fade,
   }, cfg);
+}
+
+/**
+ * 收相进度对应的**实际步态相位**。
+ *
+ * v9s.161：抽出来是因为收相那条路上有两个消费者 —— 姿态（上面这个函数）与落脚 IK
+ * 的摆动进度。以前 IK 拿的是 Core 的 `gaitPhase`（身体停住即冻结），于是姿态被扫到
+ * 「双脚并拢」，IK 还停在摆动第 5%：那只脚就永远留在重心后面，`hold` 再把它们钉死，
+ * 读作「脚锁在重心之后」。两边必须同一个相位。
+ */
+export function stopGaitPhase(stop: StopBlend): number {
+  const t = clamp(stop.progress, 0, 1);
+  const e = t * t * (3 - 2 * t);
+  return stop.phase0 + (stop.phaseEnd - stop.phase0) * e;
 }
 
 /**
@@ -625,7 +893,8 @@ export type StopInertia = {
   /** 上身随惯性前倾（rad） */
   chestPitch: number;
   /** 停步相位里更靠前的是不是左腿 */
-  leadLeft: boolean;
+  /** v0.9.372：领先的是**右**腿（此字段原叫 `leadLeft`，值与名字相反） */
+  leadRight: boolean;
   /** 移动方向单位向量的前 / 右分量（**骨盆 = bodyYaw 局部轴**，见 bodyLocalDir）。
    *  fwdN → pelvis.position.z、rightN → pelvis.position.x；用错基准（gaitYaw 局部）
    *  会让侧移停步时的身体前移方向歪掉一个 hipYaw。 */
@@ -689,8 +958,8 @@ export function stopYawFade(progress: number, mode: StopYawMode, inStop: boolean
  * turnStepEnabled=false 精确回到纯插值转身，便于 A/B 对照。
  */
 export type TurnStepPose = {
-  legL: LegPose;
   legR: LegPose;
+  legL: LegPose;
   /** 骨盆微幅下沉（m，负值） */
   pelvisY: number;
   /** 诊断：当前脉冲强度 0..1 */
@@ -701,8 +970,8 @@ export function solveTurnStep(
   progress: number, dir: number, cfg: GaitViewConfig,
 ): TurnStepPose {
   const zero = (): TurnStepPose => ({
-    legL: { pitchX: 0, rollZ: 0, kneeX: 0 },
     legR: { pitchX: 0, rollZ: 0, kneeX: 0 },
+    legL: { pitchX: 0, rollZ: 0, kneeX: 0 },
     pelvisY: 0, env: 0,
   });
   if (!cfg.turnStepEnabled) return zero();
@@ -719,8 +988,8 @@ export function solveTurnStep(
   const side = Math.max(0, cfg.turnStepPitch) * 0.35 * env;
   const s = rightTurn ? 1 : -1;
   return {
-    legL: { pitchX: -pitch * lAmp, rollZ: s * side * lAmp, kneeX: knee * lAmp },
-    legR: { pitchX: -pitch * rAmp, rollZ: -s * side * rAmp, kneeX: knee * rAmp },
+    legR: { pitchX: -pitch * lAmp, rollZ: s * side * lAmp, kneeX: knee * lAmp },
+    legL: { pitchX: -pitch * rAmp, rollZ: -s * side * rAmp, kneeX: knee * rAmp },
     pelvisY: -Math.max(0, cfg.turnStepDip) * env,
     env,
   };
@@ -743,8 +1012,8 @@ export function solveStopInertia(
   const dirLen = Math.hypot(fwd, right);
   const fwdN = dirLen > EPS ? fwd / dirLen : 1;   // 几乎静止时默认朝身体前方
   const rightN = dirLen > EPS ? right / dirLen : 0;
-  // solveGait 里 legL 用 p、legR 用 p+π；footOffset(p)>0 表示 legL 的脚在最前
-  const leadLeft = footOffset(phase0, 1) > 0;
+  // solveGait 里 legR 用 p、legL 用 p+π；footOffset(p) > 0 表示 legR（右腿）的脚在最前
+  const leadRight = footOffset(phase0, 1) > 0;
 
   return {
     leadPitch: Math.max(0, cfg.stopStepPitch) * env,
@@ -753,7 +1022,7 @@ export function solveStopInertia(
     bodyShift: Math.max(0, cfg.stopBodyShift) * env,
     bodyDip: Math.max(0, cfg.stopBodyDip) * env,
     chestPitch: Math.max(0, cfg.stopChestPitch) * env,
-    leadLeft, fwdN, rightN, env,
+    leadRight, fwdN, rightN, env,
   };
 }
 
@@ -789,7 +1058,33 @@ export type IdleStancePose = {
   hipYaw: number;
 };
 
-const IDLE_DEFAULTS: Required<IdleStanceViewConfig> = {
+/** v9s.154：解析后的站姿参数（两档都已补齐，`relaxed` 一定有值）。 */
+export type IdleStanceTuning = Required<IdleStanceViewConfig> & {
+  relaxed: Required<IdleStanceRelaxedViewConfig>;
+};
+
+/**
+ * v9s.154 · 非接敌（刀在背上）的放松站姿。
+ *
+ * 与格斗档的差别只有两处语义：
+ *  ① **错步收小**（0.16 / 0.14 → 0.05 / 0.045）：站着聊天不会有人把一只脚迈出去半个脚掌；
+ *  ② **下盘几乎不转**（0.16 → 0.03）：格斗站姿之所以侧身，是为了把持械侧收到身后；
+ *     空手时人是正对前方的。
+ * 反过来重心侧移 / 胯侧倾 / 上身反倾都要**更大**一点 —— 这是「单腿承重」的读法，
+ * 原来那点 3cm 在没收武器时被甲胄挡住看不出来，收了刀只剩一个单薄的方块人。
+ */
+const IDLE_RELAXED: Required<IdleStanceRelaxedViewConfig> = {
+  frontPitch: 0.05,
+  backPitch: 0.045,
+  frontKnee: 0.018,
+  shift: 0.055,
+  sink: 0.014,
+  pelvisRoll: 0.075,
+  torsoLean: 0.088,
+  hipYaw: 0.03,
+};
+
+const IDLE_DEFAULTS: IdleStanceTuning = {
   enabled: true,
   frontPitch: 0.16,
   backPitch: 0.14,
@@ -803,13 +1098,16 @@ const IDLE_DEFAULTS: Required<IdleStanceViewConfig> = {
   enterSpeed: 0.18,
   exitSpeed: 0.55,
   smoothing: 7,
+  relaxed: IDLE_RELAXED,
 };
 
 /** 配置缺省 / 写坏时的安全兜底（NaN 会一路污染到腿角，必须挡在入口）。 */
-export function idleStanceConfig(cfg: GaitViewConfig): Required<IdleStanceViewConfig> | null {
+export function idleStanceConfig(cfg: GaitViewConfig): IdleStanceTuning | null {
   const raw = cfg.idleStance;
   if (!raw || raw.enabled === false) return null;
   const pick = (v: number | undefined, d: number): number => (Number.isFinite(v) ? (v as number) : d);
+  const rel = raw.relaxed;
+  const rpick = (v: number | undefined, d: number): number => (Number.isFinite(v) ? (v as number) : d);
   return {
     enabled: true,
     frontPitch: Math.max(0, pick(raw.frontPitch, IDLE_DEFAULTS.frontPitch)),
@@ -824,17 +1122,90 @@ export function idleStanceConfig(cfg: GaitViewConfig): Required<IdleStanceViewCo
     enterSpeed: Math.max(0, pick(raw.enterSpeed, IDLE_DEFAULTS.enterSpeed)),
     exitSpeed: Math.max(0, pick(raw.exitSpeed, IDLE_DEFAULTS.exitSpeed)),
     smoothing: Math.max(0.1, pick(raw.smoothing, IDLE_DEFAULTS.smoothing)),
+    relaxed: {
+      frontPitch: Math.max(0, rpick(rel?.frontPitch, IDLE_RELAXED.frontPitch)),
+      backPitch: Math.max(0, rpick(rel?.backPitch, IDLE_RELAXED.backPitch)),
+      frontKnee: Math.max(0, rpick(rel?.frontKnee, IDLE_RELAXED.frontKnee)),
+      shift: Math.max(0, rpick(rel?.shift, IDLE_RELAXED.shift)),
+      sink: Math.max(0, rpick(rel?.sink, IDLE_RELAXED.sink)),
+      pelvisRoll: rpick(rel?.pelvisRoll, IDLE_RELAXED.pelvisRoll),
+      torsoLean: rpick(rel?.torsoLean, IDLE_RELAXED.torsoLean),
+      hipYaw: rpick(rel?.hipYaw, IDLE_RELAXED.hipYaw),
+    },
   };
 }
 
 /**
- * 停步相位里更靠前的是不是左腿。
+ * v9s.154 · 按接敌权重在「格斗档」与「放松档」之间插值。
  *
- * 与 `solveStopInertia` 的 `leadLeft` 用同一条判据（`footOffset(phase) > 0`），
- * 只是抽出来给「斜跨前脚」复用 —— 两处必须一致，否则会出现「惯性把左脚踩出去、
- * 斜跨却把右脚留在前面」这种自相矛盾的收相。
+ * `readyW` = 1（手持兵器 / 战斗）→ 原样返回，几何与 v9s.55 逐字节相同；
+ * `readyW` = 0（收刀）→ 放松档；中间是拔刀 / 收刀那 0.34~0.45s 的连续过渡。
+ * **权重不再乘到站姿权重上** —— 那等于「收刀就没有站姿」，是这次修的问题本身。
  */
-export function leadFootIsLeft(phase: number, plantLock = 1): boolean {
+export function blendIdleStance(cfg: IdleStanceTuning, readyW: number): IdleStanceTuning {
+  const t = clamp(readyW, 0, 1);
+  if (t >= 0.999) return cfg;
+  const r = cfg.relaxed;
+  const m = (a: number, b: number): number => b + (a - b) * t;
+  return {
+    ...cfg,
+    frontPitch: m(cfg.frontPitch, r.frontPitch),
+    backPitch: m(cfg.backPitch, r.backPitch),
+    frontKnee: m(cfg.frontKnee, r.frontKnee),
+    shift: m(cfg.shift, r.shift),
+    sink: m(cfg.sink, r.sink),
+    pelvisRoll: m(cfg.pelvisRoll, r.pelvisRoll),
+    torsoLean: m(cfg.torsoLean, r.torsoLean),
+    hipYaw: m(cfg.hipYaw, r.hipYaw),
+  };
+}
+
+
+/**
+ * v0.9.372 · 待机站姿的「脚前后距离」（米 / 单脚）。
+ *
+ * 以前站姿是 `solveIdleStance` 手调的 `frontPitch` / `backPitch` 两个弧度，直接写进
+ * 腿角；现在同一个数被换算成步态解的 `reachOverride`，站姿于是由**步态解算器**产出
+ * （见 `GaitInput.reachOverride`）。两种算法在几何上等价：`pitchX = ±asin(reach/legLen)`，
+ * 反解回来就是 `reach = legLen × sin(pitch)`。
+ *
+ * 取前后两个角的平均：`solveGait` 的两腿相位差 π，`plantOffset` 在 0 与 π 处对称
+ * （+1 / −1），前后必然等幅 —— 旧站姿前后差 0.02 rad（1.1°），肉眼看不出，取平均即可。
+ */
+export function idleStanceReach(cfg: IdleStanceTuning, legLength: number): number {
+  const pitch = (Math.max(0, cfg.frontPitch) + Math.max(0, cfg.backPitch)) / 2;
+  return Math.max(0, legLength) * Math.sin(clamp(pitch, 0, 1.2));
+}
+
+/**
+ * v0.9.372 · 停步时要落在哪个步态相位：最近的**最大跨步点**（π 的整数倍）。
+ *
+ * 为什么是 π 的整数倍而不是用户提的 π/4：`footOffset` 在 `kπ` 处取 ±1（脚在前后极限），
+ * 在 `π/2 + kπ` 处取 0（两脚都落到髋正下方 = 并拢）。跨步站立要的是前者。
+ * `π/4` 落在中间 —— 一只脚在 0.5、另一只在 −0.875，是个**不对称**的跨步，而且
+ * `liftWeight(π/4) = 0.146`，那一路还带着抬膝，不是站姿。
+ *
+ * 返回值保留圈数（`round(φ/π)×π`），所以从 6.1 会吸到 2π 而不是 0 —— 插值是连续的，
+ * 不会让脚倒转一整圈。
+ */
+export function settleStepPhase(phase: number): number {
+  if (!Number.isFinite(phase)) return 0;
+  return Math.round(phase / Math.PI) * Math.PI;
+}
+
+/**
+ * 停步相位里更靠前的是不是**右**腿（v0.9.372 改名，此前叫 `leadFootIsLeft`）。
+ *
+ * 判据 `footOffset(p) > 0`，对应 `solveGait` 里 `legR` 吃 `p`、`legL` 吃 `p + π`
+ * —— 所以它回答的是「legR（右腿）的脚是不是在最前」。实测 `p = 0` →
+ * `legR.pitchX = −0.848`（负 = 脚在前）、`legL = +0.848`，即**右腿在前**。
+ *
+ * 旧名字「左腿在前」是错的，但**判据本身一直是对的**：`solveIdleStance` 里
+ * `legR: leadRight ? front : back` 正是按「右腿在前」写的。名字骗人比逻辑错更危险 ——
+ * 一度照字面把判据翻过来，站姿的重心就压到了后腿上，胸段世界 roll 从 2° 涨到 5.5°
+ * （`tests/head-roll-level.test.ts`）。
+ */
+export function leadFootIsRight(phase: number, plantLock = 1): boolean {
   const p = ((phase % TAU) + TAU) % TAU;
   return footOffset(p, plantLock) > 0;
 }
@@ -908,10 +1279,10 @@ export function solveIdleStance(
 ): IdleStancePose {
   const w = clamp(weight, 0, 1);
   const zero = (): GaitPose => ({
-    legL: { pitchX: 0, rollZ: 0, kneeX: 0 },
     legR: { pitchX: 0, rollZ: 0, kneeX: 0 },
+    legL: { pitchX: 0, rollZ: 0, kneeX: 0 },
     pelvisX: 0, pelvisY: 0, pelvisRoll: 0, sideLean: 0,
-    armL: 0, armR: 0, strafe: 0, backward: 0,
+    armR: 0, armL: 0, strafe: 0, backward: 0,
   });
   if (w <= 1e-6 || !cfg.enabled) return { pose: zero(), sink: 0, shift: 0, hipYaw: 0 };
 
@@ -927,14 +1298,14 @@ export function solveIdleStance(
 
   return {
     pose: {
-      legL: frontLeft ? front : back,
-      legR: frontLeft ? back : front,
+      legR: frontLeft ? front : back,
+      legL: frontLeft ? back : front,
       pelvisX: 0,
       pelvisY: 0,
       pelvisRoll: loadSide * cfg.pelvisRoll + s * 0.006,
       // upper.rotation.z 正 = 上身向角色左侧倒；重心在右侧时上身向右侧（负）压回去
       sideLean: -loadSide * cfg.torsoLean + s * 0.007,
-      armL: 0, armR: 0, strafe: 0, backward: 0,
+      armR: 0, armL: 0, strafe: 0, backward: 0,
     },
     sink: cfg.sink + micro * 0.6,
     shift: loadSide * cfg.shift + micro,
@@ -956,23 +1327,57 @@ export function mixIdleStance(a: GaitPose, b: GaitPose, k: number): GaitPose {
   if (t <= 0) return a;
   const mix = (x: number, y: number): number => x + (y - x) * t;
   return {
-    legL: {
-      pitchX: mix(a.legL.pitchX, b.legL.pitchX),
-      rollZ: mix(a.legL.rollZ, b.legL.rollZ),
-      kneeX: mix(a.legL.kneeX, b.legL.kneeX),
-    },
     legR: {
       pitchX: mix(a.legR.pitchX, b.legR.pitchX),
       rollZ: mix(a.legR.rollZ, b.legR.rollZ),
       kneeX: mix(a.legR.kneeX, b.legR.kneeX),
     },
+    legL: {
+      pitchX: mix(a.legL.pitchX, b.legL.pitchX),
+      rollZ: mix(a.legL.rollZ, b.legL.rollZ),
+      kneeX: mix(a.legL.kneeX, b.legL.kneeX),
+    },
     pelvisX: mix(a.pelvisX, b.pelvisX),
     pelvisY: mix(a.pelvisY, b.pelvisY),
     pelvisRoll: mix(a.pelvisRoll, b.pelvisRoll),
     sideLean: mix(a.sideLean, b.sideLean),
-    armL: a.armL,
     armR: a.armR,
+    armL: a.armL,
     strafe: a.strafe,
     backward: a.backward,
   };
+}
+
+/**
+ * 「这只脚算站住了」的速度门限（m/s）。**只服务 `footIntents` 的判定**，不改任何姿态。
+ *
+ * 为什么要它：`gaitPhase` 只在有位移时推进，松手后相位**冻在任意位置**。若只按相位
+ * 判定定地 / 非定地，一只明明踩在地上的脚会因为「相位冻在摆动相」被标成 `swing`。
+ * 0.08 m/s ≈ 每帧 1.3mm，肉眼与对拍都读作静止。
+ */
+export const FOOT_STILL_SPEED = 0.08;
+
+/**
+ * 这一帧两只脚「该不该定地」—— 动画层对 IK 的**唯一**表态（`FootMode`）。
+ *
+ * 判据就是相位本身：`solveGait` 的约定是右腿用 `p`、左腿用 `p + π`，而 `plantOffset`
+ * 把支撑相定义成 `p ∈ [0, π]`（脚从髋前最远扫到髋后最远）。两条前置条件比相位更强：
+ *
+ *  · **腾空**：两只脚都不在地上 → `free`，谁都别钉；
+ *  · **基本站定**（速度 < `FOOT_STILL_SPEED`）→ 双脚定地（理由见上面那个常量）。
+ *
+ * 注意这只是**意图**：它说「该定地」，不说「定住了」。真把脚按住的是
+ * `foot-plant` / `turn-feet`，它们解不出来时脚照样滑 —— 那是另一层的账。
+ *
+ * 纯函数（无跨帧状态、无 THREE）：所以它能在 `gait.ts` 里单独测，不必造一副骨架。
+ * 索引 0 = 右 / 1 = 左，与 `FootModes` 同序。
+ */
+export function footIntents(
+  grounded: boolean, gaitSpeed: number, phase: number,
+): FootModes {
+  if (!grounded) return ['free', 'free'];
+  if (gaitSpeed < FOOT_STILL_SPEED) return ['plant', 'plant'];
+  const pR = ((phase % TAU) + TAU) % TAU;
+  const pL = (pR + Math.PI) % TAU;
+  return [pR <= Math.PI ? 'plant' : 'swing', pL <= Math.PI ? 'plant' : 'swing'];
 }

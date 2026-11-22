@@ -219,6 +219,30 @@ html, body {
   background: rgba(120, 84, 34, 0.95);
 }
 
+/* v9s.62 竖屏：装备入口改钉在**屏幕最底部居中**（横排文字，像底部抽屉把手），
+   并叠上手机底部安全区 —— 原来右侧竖排居中的位置拇指最难够到。
+   面板打开后这一颗会被自己的抽屉盖住，所以同步淡出，关闭走面板里的 ✕。 */
+@media (orientation: portrait) {
+  #wardrobe-toggle {
+    right: 50%;
+    top: auto;
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    transform: translateX(50%);
+    width: auto;
+    min-width: 112px;
+    padding: 10px 20px;
+    writing-mode: horizontal-tb;
+    text-orientation: mixed;
+    letter-spacing: 2px;
+    border-radius: 12px;
+    transition: opacity .18s ease;
+  }
+  body.wardrobe-open #wardrobe-toggle {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
 /* ---- v9s.15：测试工位面板（点名字传送） ---- */
 #lab-panel {
   width: min(272px, 80vw);
@@ -439,6 +463,131 @@ html, body {
   transform: translate(-50%, 0);
 }
 
+/* ---- v9s.x：情景式工位操作条 ----
+   角色走进某工位足迹时浮出该工位专属按钮，居中放在 HUD 摇杆（~88px）上方、
+   入场提示条（112px）之下，避免互相遮挡；走出工位 / 该工位无按钮则整条隐藏。
+   不吃指针以外区域，按钮本身 pointer-events: auto 可点。
+   v9s.x：由屏幕下方居中挪到**左侧**，竖向贴屏幕左缘、垂直居中，作为「情景工位侧栏」。 */
+.station-actions {
+  position: fixed;
+  left: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 21;
+  display: none;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: min(220px, 44vw);
+  padding: 9px 11px;
+  border: 1px solid rgba(120, 160, 200, 0.28);
+  border-radius: 8px;
+  background: rgba(10, 14, 20, 0.74);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+
+.station-actions.is-on {
+  display: flex;
+  animation: sa-pop 160ms ease-out;
+}
+
+@keyframes sa-pop {
+  from { opacity: 0; transform: translateY(-50%) translateX(-6px); }
+  to   { opacity: 1; transform: translateY(-50%) translateX(0); }
+}
+
+.station-actions .sa-title {
+  font-size: 10px;
+  letter-spacing: 1px;
+  color: rgba(180, 206, 228, 0.78);
+  text-align: left;
+}
+
+.station-actions .sa-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.station-actions .sa-btn {
+  pointer-events: auto;
+  flex: 0 0 auto;
+  padding: 7px 14px;
+  border: 1px solid rgba(150, 190, 225, 0.32);
+  border-radius: 5px;
+  background: rgba(36, 52, 68, 0.82);
+  color: rgba(216, 232, 246, 0.9);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: none;
+  transition: background 120ms linear, border-color 120ms linear;
+}
+
+.station-actions .sa-btn:active {
+  background: rgba(70, 130, 180, 0.7);
+}
+
+/* toggle 开启态：用青绿高亮，和「关闭」文案区分开 */
+.station-actions .sa-toggle.is-on {
+  border-color: rgba(127, 216, 192, 0.7);
+  background: rgba(38, 92, 84, 0.92);
+  color: #d9fff2;
+}
+
+/* v9s.x（白泽/baize）：整片场地的工位（甲虫群实验场）操作条贴**右侧** ——
+   左侧那条竖栏被工位列表 / 状态面板占满，右边空着。让开右侧「装备」浮标（right 12px 宽 46），
+   所以落在 right 70px，垂直居中与浮标同高但不重叠。 */
+.station-actions.sa-right {
+  left: auto;
+  right: calc(70px + env(safe-area-inset-right, 0px));
+  top: 50%;
+  transform: translateY(-50%);
+  align-items: stretch;
+}
+.station-actions.sa-right .sa-title { text-align: right; }
+.station-actions.sa-right.is-on { animation: sa-pop-right 160ms ease-out; }
+@keyframes sa-pop-right {
+  from { opacity: 0; transform: translateY(-50%) translateX(6px); }
+  to   { opacity: 1; transform: translateY(-50%) translateX(0); }
+}
+@media (orientation: portrait) {
+  .station-actions.sa-right { right: calc(64px + env(safe-area-inset-right, 0px)); }
+}
+
+/* ---- v9s.x：受击验证工位 · 左上角读数 + 情景复位按钮 ----
+   两块 UI 同处屏幕左上、与右上角常驻性能条 #perf-meter 同在顶部带；宽度锁在左侧空带，
+   右缘不越过屏幕中线，绝不压住顶部居中的 #weapon-bar。
+   起点下移到**胶囊行之下**（实测 top:10 会盖住「工位 / 状态 / 手感 / 调试」前几个胶囊）；
+   读数固定 6 行高，情景按钮条紧贴其下，合成一块连续的「验证工位信息卡」。 */
+#hurt-label {
+  position: fixed;
+  left: 12px;
+  top: 38px;
+  z-index: 121;
+  width: 210px;
+  height: 128px;
+  overflow: hidden;
+}
+.station-actions.sa-corner {
+  left: 12px;
+  top: 168px;
+  transform: none;
+  width: 210px;
+  max-width: 210px;
+  box-sizing: border-box;
+  z-index: 121;
+}
+/* 竖屏：胶囊行下移到 58px、性能条在 100px，信息卡落在二者之下并收窄到 184px，
+   右缘 196px 不碰性能条（x≥198），也不与顶部武器条同一行。 */
+@media (orientation: portrait) {
+  #hurt-label { top: 112px; width: 184px; height: 148px; }
+  .station-actions.sa-corner { top: 262px; width: 184px; max-width: 184px; }
+}
+
 #weapon-bar {
   position: fixed;
   top: 10px;
@@ -506,6 +655,57 @@ html, body {
 
 #pad-left { left: 18px; }
 #pad-right { right: 18px; }
+
+/* ---- v9s.x：情景动作提示（context prompt）----
+   贴在右下操作按钮组上方，跟着 #pad-right 走：不占顶部带、不挡居中武器条与
+   右上 FPS 面板。判据来自 Core 的 actionGate，与 combat / links / skills 三处
+   门控同源，因此提示不会与实际起手打架。相对底部定位，横竖屏都自动跟随按钮。 */
+#action-prompt {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  max-width: 60vw;
+  padding: 5px 10px;
+  border: 1px solid rgba(127, 184, 216, 0.5);
+  border-radius: 999px;
+  background: rgba(12, 22, 34, 0.82);
+  color: #dcecf8;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
+  pointer-events: none;
+  z-index: 21;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+#action-prompt[data-kind="link"],
+#action-prompt[data-kind="aerial"],
+#action-prompt[data-kind="busy-link"] {
+  border-color: rgba(255, 209, 102, 0.75);
+  color: #ffe9b0;
+}
+#action-prompt[data-kind="channel"],
+#action-prompt[data-kind="busy-channel"] {
+  border-color: rgba(180, 140, 255, 0.75);
+  color: #e6d8ff;
+}
+#action-prompt[data-kind="charge"] {
+  border-color: rgba(255, 209, 102, 0.6);
+  color: #ffe9b0;
+}
+#action-prompt[data-kind="busy-dash"],
+#action-prompt[data-kind="busy-combo"],
+#action-prompt[data-kind="none"] { opacity: 0.72; }
+@media (orientation: portrait) {
+  /* v9s.x：情景提示 detail 现在带动作时长 + 受击档位（统一注册表读数），文案变长。
+     竖屏 60vw 放不下会被 ellipsis 截断；放宽到 88vw —— 胶囊位于屏幕中部、下方是摇杆 /
+     按钮区，向左延伸不遮挡顶部武器条与 FPS 面板，也不压底部操作区。 */
+  #action-prompt { font-size: 10px; padding: 4px 8px; max-width: 88vw; }
+}
 
 .btn {
   width: 64px;
@@ -665,9 +865,13 @@ html, body {
     align-items: center;
     justify-content: center;
     right: calc(14px + env(safe-area-inset-right, 0px));
-    top: calc(80% - 82px); /* 4/5 高度 - (技2 62 + gap 14 + 攻击 88) / 2 */
+    /* v9s.62：`--wardrobe-lift` 由 wardrobe.ts 在装备面板打开时算出，让操作簇
+       与面板同步上移（面板 64vh 会盖住这一簇）。用 top 而不是 transform ——
+       transform 会让父级成为 fixed 子元素（复位）的包含块。 */
+    top: calc(80% - 82px - var(--wardrobe-lift-pads, 0px));
     bottom: auto;
     gap: 14px;
+    transition: top .22s ease;
   }
   #pad-left {
     flex-direction: column;
@@ -675,9 +879,10 @@ html, body {
     justify-content: center;
     left: auto;
     right: calc(14px + 88px + 12px + env(safe-area-inset-right, 0px));
-    top: calc(80% - 70px); /* 4/5 高度 - (冲 64 + gap 12 + 跳 64) / 2 */
+    top: calc(80% - 70px - var(--wardrobe-lift-pads, 0px));
     bottom: auto;
     gap: 12px;
+    transition: top .22s ease;
   }
   /* 复位脱离操作簇，单独固定在左下角（版本徽标在更下方，留出 36px 不重叠） */
   #pad-left #btn-reset {
@@ -685,7 +890,8 @@ html, body {
     left: calc(14px + env(safe-area-inset-left, 0px));
     right: auto;
     top: auto;
-    bottom: calc(36px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(36px + env(safe-area-inset-bottom, 0px) + var(--wardrobe-lift-reset, 0px));
+    transition: bottom .22s ease;
   }
   /* 顶部整行让给武器条；胶囊行下移，展开的面板再放到胶囊行下方 */
   #panel-row { top: 58px; }
@@ -707,18 +913,18 @@ html, body {
 @media (orientation: portrait) and (max-width: 620px) {
   #pad-right {
     right: calc(12px + env(safe-area-inset-right, 0px));
-    top: calc(80% - 69px); /* 4/5 高度 - (52 + 14 + 72) / 2 */
+    top: calc(80% - 69px - var(--wardrobe-lift-pads, 0px)); /* 4/5 高度 - (52 + 14 + 72) / 2 */
     gap: 14px;
   }
   #pad-left {
     right: calc(12px + 72px + 10px + env(safe-area-inset-right, 0px));
-    top: calc(80% - 60px); /* 4/5 高度 - (54 + 12 + 54) / 2 */
+    top: calc(80% - 60px - var(--wardrobe-lift-pads, 0px)); /* 4/5 高度 - (54 + 12 + 54) / 2 */
     gap: 12px;
   }
   #pad-left #btn-reset {
     left: calc(12px + env(safe-area-inset-left, 0px));
     right: auto;
-    bottom: calc(34px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(34px + env(safe-area-inset-bottom, 0px) + var(--wardrobe-lift-reset, 0px));
   }
 }
 
@@ -991,6 +1197,41 @@ html, body {
   text-align: center;
 }
 #motiondbg-dir { display: flex; justify-content: center; }
+/* v9s.154：步态可视化开关 —— 面板整块 pointer-events: none，只有这个按钮放开 */
+#motiondbg-viz { display: flex; justify-content: center; gap: 6px; width: 100%; }
+#motiondbg-vizbtn,
+#motiondbg-feetbtn,
+#motiondbg-poseonlybtn {
+  /* 面板本身 pointer-events: none（不挡摇杆），每颗按钮要自己 open，漏一颗就是「灰的、点不动」 */
+  pointer-events: auto;
+  padding: 3px 10px;
+  font: inherit;
+  font-size: 10px;
+  line-height: 1.2;
+  border-radius: 6px;
+  border: 1px solid rgba(120, 160, 200, 0.35);
+  background: rgba(20, 28, 38, 0.92);
+  color: rgba(206, 220, 234, 0.9);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+#motiondbg-vizbtn.is-on {
+  border-color: rgba(251, 191, 36, 0.75);
+  color: #fbbf24;
+  background: rgba(40, 32, 12, 0.92);
+}
+/* v0.9.305：落脚点 = 右脚橙 + 左脚青，按钮也跟着用这对色 */
+#motiondbg-feetbtn.is-on {
+  border-color: rgba(34, 211, 238, 0.7);
+  color: #22d3ee;
+  background: rgba(10, 34, 40, 0.92);
+}
+/* v0.9.370：只留朝向 = 「隔离模式」，用绿色和上面两颗区分开 */
+#motiondbg-poseonlybtn.is-on {
+  border-color: rgba(52, 211, 153, 0.75);
+  color: #34d399;
+  background: rgba(8, 36, 28, 0.92);
+}
 
 /* 罗盘嵌入面板：取消 fixed 居中定位，变成普通静态块 */
 #dirdbg.is-embedded {
@@ -1086,6 +1327,9 @@ html, body {
 #wardrobe.is-open { display: flex; transform: translateY(0); }
 
 .wardrobe-card {
+  /* v9s.x：--wardrobe-bleed 让 3D 画布向上溢出，角色头能略微探出展示窗上沿。
+     卡片改 overflow:visible 后这溢出才不会被裁平（标题栏是透明区，圆角不受影响）。 */
+  --wardrobe-bleed: 14px;
   width: min(620px, 100vw);
   max-height: 46vh;
   display: flex;
@@ -1095,17 +1339,21 @@ html, body {
   border-radius: 14px 14px 0 0;
   background: linear-gradient(160deg, #182231 0%, #101821 100%);
   box-shadow: 0 -12px 44px rgba(0, 0, 0, 0.55);
-  overflow: hidden;
+  overflow: visible;                   /* 允许角色头探出边框一点，不裁平 */
 }
 
 .wardrobe-head {
+  position: relative;                 /* 标题/关闭按钮盖在溢出的画布之上，保持可读可点 */
+  z-index: 3;
   flex: 0 0 auto;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
   padding: 8px 12px;
-  border-bottom: 1px solid rgba(120, 160, 200, 0.18);
+  /* v9s.x：原来这根 border-bottom 画在 head 下沿、层级高于上溢的画布，
+     角色头探进标题栏时会被细线横穿 → 分隔线改到 .wardrobe-stage::before（画布下层 +
+     中间透明段），头顶区域彻底无线。 */
 }
 .wardrobe-title { font-size: 14px; font-weight: 700; color: #eaf4ff; letter-spacing: 0.6px; }
 .wardrobe-sub { font-size: 10px; font-weight: 400; color: rgba(180, 205, 230, 0.6); }
@@ -1137,10 +1385,34 @@ html, body {
   background: radial-gradient(ellipse at 50% 38%, #223348 0%, #131c28 62%, #0c121a 100%);
   cursor: grab;
   touch-action: none;          /* 拖动旋转 / 视线跟随都不能被系统手势接管 */
-  overflow: hidden;
+  overflow: visible;           /* v9s.x：配合画布上溢，角色头可探出展示窗不被裁 */
 }
 .wardrobe-stage:active { cursor: grabbing; }
-.wardrobe-canvas { display: block; width: 100%; height: 100%; }
+/* v9s.x：标题栏 / 展示区的分隔线。放在画布所在的 stage 上且层级低于 canvas，
+   中间 40% 透明 —— 角色头探出舞台时那一段完全没有线，不会再「细线穿过头顶」；
+   两侧短线保留层次感，pointer-events:none 不影响拖动。 */
+.wardrobe-stage::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 1px;
+  background: linear-gradient(90deg,
+    rgba(120, 160, 200, 0.18) 0%, rgba(120, 160, 200, 0.18) 30%,
+    transparent 30%, transparent 70%,
+    rgba(120, 160, 200, 0.18) 70%, rgba(120, 160, 200, 0.18) 100%);
+  pointer-events: none;
+  z-index: 0;
+}
+/* v9s.x：画布比舞台高 --wardrobe-bleed 并整体上移，多出的这段就是「头顶探出」的余量。
+   底边仍与舞台对齐，脚不悬空；溢出由 .wardrobe-card 的 overflow:visible 放行。 */
+.wardrobe-canvas {
+  display: block;
+  position: absolute;
+  left: 0;
+  top: calc(-1 * var(--wardrobe-bleed, 14px));
+  width: 100%;
+  height: calc(100% + var(--wardrobe-bleed, 14px));
+}
 .wardrobe-yaw {
   position: absolute;
   left: 8px; bottom: 8px;
@@ -1151,6 +1423,43 @@ html, body {
   font-size: 9px;
   letter-spacing: 0.4px;
   pointer-events: none;
+  z-index: 2;
+}
+
+/* v9s.x：3D 展示窗两侧「装备放置口」——按真实占格尺寸排布。
+   1 格 = --equip-u；每个口的宽高 = --sw/--sh × --equip-u（由数据层写入行内变量）。
+   纯装饰占位（半透明虚线框），pointer-events:none 不抢转台的拖动 / 视线交互，
+   z-index 高于画布保证可见。真实装备数据接入前只是「预留位」。 */
+.wardrobe-equip-rail {
+  --equip-u: 16px;                     /* 1 格边长；竖屏在媒体查询里放大 */
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: calc(2 * var(--equip-u) + 4px);  /* 容纳 2 格宽的大框 / 戒指行 */
+  z-index: 2;
+  pointer-events: none;
+}
+.wardrobe-equip-left { left: 8px; }
+.wardrobe-equip-right { right: 8px; }
+.wardrobe-equip-pair { display: flex; gap: 4px; }  /* 戒指 ×2 并排成一行 */
+.wardrobe-equip-port {
+  width: calc(var(--sw, 2) * var(--equip-u));
+  height: calc(var(--sh, 2) * var(--equip-u));
+  flex: 0 0 auto;
+  display: flex; align-items: center; justify-content: center;
+  border: 1px dashed rgba(150, 190, 225, 0.38);
+  border-radius: 7px;
+  background: rgba(12, 20, 30, 0.34);
+  color: rgba(180, 210, 235, 0.62);
+  font-size: 8px;
+  letter-spacing: 0.2px;
+  line-height: 1.1;
+  text-align: center;
+  overflow: hidden;
+  box-shadow: inset 0 0 10px rgba(80, 130, 180, 0.12);
 }
 
 .wardrobe-side {
@@ -1192,13 +1501,13 @@ html, body {
 /* v9s.67：3×4 合成魔方 —— 3 列 ×4 行 = 12 格材料盘 */
 .wardrobe-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);   /* v9s.x：横屏 12 格一次看全（3 行 × 4 列） */
   gap: 4px;
   margin-bottom: 6px;
 }
 .wardrobe-cell {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
-  aspect-ratio: 1 / 1;
+  height: 42px;                             /* v9s.x：固定行高，别让 aspect-ratio 把侧栏撑到只能露 6 格 */
   padding: 0;
   border: 1px solid rgba(130, 165, 200, 0.28);
   border-radius: 6px;
@@ -1216,6 +1525,35 @@ html, body {
   background: rgba(20, 38, 32, 0.7);
 }
 .wardrobe-cell:active { background: rgba(70, 110, 150, 0.7); }
+
+/* v9s.x：背包界面（预留位）——格子里显示物品栏序号，明确「占位/待接入」语义。
+   底层仍是 12 格 + 合成 API（自动化契约），只是界面呈现改为背包物品栏。 */
+.wardrobe-backpack-note {
+  margin-bottom: 7px;
+  padding: 5px 8px;
+  border: 1px dashed rgba(150, 190, 225, 0.34);
+  border-radius: 6px;
+  background: rgba(18, 28, 40, 0.5);
+  color: rgba(170, 200, 226, 0.72);
+  font-size: 9px;
+  line-height: 1.4;
+  letter-spacing: 0.2px;
+}
+.wardrobe-cell-idx {
+  font-style: normal;
+  font-size: 10px;
+  color: rgba(140, 175, 205, 0.42);
+  font-variant-numeric: tabular-nums;
+}
+.wardrobe-reserve-tag {
+  align-self: center;
+  padding: 2px 7px;
+  border: 1px solid rgba(150, 190, 225, 0.28);
+  border-radius: 999px;
+  color: rgba(160, 190, 216, 0.7);
+  font-size: 9px;
+  white-space: nowrap;
+}
 
 /* 底部一排：武器 chips + 合成 / 清空（用户要求「按钮放下面一排」） */
 .wardrobe-actions {
@@ -1276,16 +1614,35 @@ html, body {
 /* 竖屏：转台在上、侧栏在下，底部一排按钮跨整宽。
    v9s.61：旧规则 `.wardrobe-stage{flex:1 1 52%;min-height:0}` 会被 12 格
    `aspect-ratio:1/1` 的魔方挤到 0 高 → canvas 478×1、角色不显示。现在舞台给
-   固定保底高度、侧栏可滚动、魔方改成紧凑的小方格，横竖屏都能看到转台角色。 */
+   固定保底高度、侧栏可滚动、魔方改成紧凑的小方格，横竖屏都能看到转台角色。
+
+   v9s.62：抽屉加高到 64vh（底部留给背包栏 / 操作排），底部叠安全区；
+   转台取景在竖屏用 1.2× 留白（wardrobe.ts frameCamera）→ 角色更大、头顶贴近
+   舞台上沿。v9s.x：画布按 --wardrobe-bleed 上溢（竖屏 44px）且 `overflow: visible`，
+   于是角色头能真正探出展示窗上沿一点，落在标题栏中部留白处，也不会被裁切。 */
 @media (orientation: portrait) {
-  .wardrobe-card { width: 100vw; max-height: 58vh; }
+  .wardrobe-card {
+    width: 100vw;
+    max-height: 64vh;
+    /* 手机底部安全区：home indicator 不能压住合成栏 */
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  .wardrobe-head { padding: 7px 12px 6px; }
+  .wardrobe-tip, .wardrobe-sub { display: none; }  /* 竖屏省两行，把高度让给转台 */
   .wardrobe-body { flex-direction: column; }
+  .wardrobe-card {
+    --wardrobe-bleed: 44px;              /* v9s.x：竖屏让角色头真正探出展示窗上沿一点（head 区中部留白处可见） */
+  }
   .wardrobe-stage {
     flex: 0 0 auto;
-    height: clamp(140px, 26vh, 240px);
-    min-height: 140px;
+    height: clamp(172px, 30vh, 300px);
+    min-height: 150px;
     max-width: none;
+    overflow: visible;                   /* 头顶探出舞台上沿时不被 overflow 裁 */
   }
+  .wardrobe-equip-rail { --equip-u: 18px; }   /* 竖屏舞台更高，装备口放大一点更好看 */
+  /* 画布上溢由基类 .wardrobe-canvas 统一用 --wardrobe-bleed 控制；竖屏只调大 bleed 值。
+     底边仍与舞台对齐，脚不悬空；溢出由 .wardrobe-card 的 overflow:visible 放行。 */
   .wardrobe-side {
     flex: 1 1 auto;
     min-height: 0;
@@ -1293,9 +1650,48 @@ html, body {
     border-left: none;
     border-top: 1px solid rgba(120, 160, 200, 0.18);
     display: block;
+    padding-bottom: 8px;
   }
   .wardrobe-grid { grid-template-columns: repeat(6, 1fr); } /* 12 格 → 2 行，紧凑 */
   .wardrobe-cell { aspect-ratio: auto; height: 32px; }      /* 固定小格，不按宽度撑高 */
   .wardrobe-sec { margin-bottom: 4px; }
-  .wardrobe-actions { gap: 6px 8px; }
+  /* v9s.62：合成栏那一排加高加宽 —— 以后要在这里放背包入口，先留出位置与行高 */
+  .wardrobe-actions {
+    gap: 8px 10px;
+    padding: 10px 12px 12px;
+    min-height: 64px;
+  }
+  .wardrobe-craft-bar { gap: 8px; }
+  .wardrobe-craft-btn { height: 40px; font-size: 12px; }
+  .wardrobe-craft-btn.ghost { flex: 0 0 66px; }
+}
+
+/* v9s.x（白泽/baize）· 体积雾的「雾帘」：屏幕边缘起雾 = 视野被压缩。
+   纯 DOM + 径向渐变，只改 opacity（每帧由 three-scene 写），不走 GPU 后处理：
+   全屏 post pass 在集显上又是一遍全屏填充，而这层交给合成器几乎不要钱。
+   层级压在画布之上、HUD / 面板（20+）之下，pointer-events 全穿透 —— 绝不吞摇杆 / 点击。 */
+#fog-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  opacity: 0;
+  will-change: opacity;
+  /* 中心留出「看得清的一圈」，越往边缘越白：椭圆而非正圆，横屏时边缘才不被裁成一条线 */
+  background:
+    radial-gradient(ellipse 64% 60% at 50% 47%,
+      rgba(216, 227, 239, 0) 40%,
+      rgba(216, 227, 239, 0.42) 70%,
+      rgba(208, 221, 235, 0.82) 100%);
+}
+
+/* 竖屏：视野本来就窄，雾帘再压满一圈会看不见路 —— 收一点半径、降一点浓度 */
+@media (max-aspect-ratio: 3/4) {
+  #fog-veil {
+    background:
+      radial-gradient(ellipse 78% 66% at 50% 48%,
+        rgba(216, 227, 239, 0) 44%,
+        rgba(216, 227, 239, 0.38) 74%,
+        rgba(208, 221, 235, 0.74) 100%);
+  }
 }

@@ -2,7 +2,7 @@
 
 用来**测试玩法与模块功能**的网页版 3D 实验台。核心目标是「核心逻辑可移植」：玩法规则放在纯 TypeScript、零依赖、不碰 DOM 与渲染库的 Core 里，Web 表现层只负责展示。
 
-当前版本 **v0.9.101**。线上固定地址：<https://xuwanc.github.io/playtest-harness/>（由仓库身份定址，换沙盒、换 agent、发多少次都不变）。
+当前版本 **v0.9.399**。对外沙箱外链由 `npm run ship` 当次输出为准、贴进任务回复（发多少次都是同一条）；托管 Pages（GitHub / Gitee）**暂时搁置** —— Gitee Pages 要在网页端手动「启动」，一直没启动，对外只发沙箱外链。
 
 > **新加入的 agent：先读 [`AGENTS.md`](AGENTS.md)。** 三条铁律——
 > ① 只保留**主测试场景 `index.html`**（独立演示页已删除，不要再新建第二个场景 / 演示页）；
@@ -19,7 +19,7 @@
 npm install
 npm run dev          # http://localhost:5173（绑定 0.0.0.0，手机可用同网络的 Network 地址）
 npm run verify       # 发布前必跑：build → 全量单测 → 可移植 → docs → smoke
-npm run ship         # 每次任务完成必跑：构建 → 推 main → 重建 preview 产物，固定链接自动更新
+npm run ship         # 每次任务完成必跑：构建 → 推 main → 重建 preview → 发沙箱外链（链接不变）
 ```
 
 **只有 `index.html` 一个测试场景**。草块（压开 / 割断 / 风吹麦浪）与顶部「风：开」开关都在主场景里，
@@ -74,8 +74,8 @@ src/app.ts          组装层（唯一同时认识 Core 与 Web 的地方）
 config/game.json    可调数值（core.* 逻辑 / view.* 表现 / scene.* 关卡；工位已迁出）
 config/plots/*.json 一地块一文件（不写世界坐标，assemblePlots 动态拼合）
 index.html          唯一主测试场景（单入口）
-tests/              vitest：134 文件 / 1356 例
-tools/              smoke.py（77 项自检）、clip-lab（动作验证台）、ship.sh（一条命令发布）、voxel-forge（造型工坊）
+tests/              vitest：单元测试（规模见 docs/state/FACTS.md）
+tools/              smoke.py（线上画面层自检）、clip-lab（动作验证台）、ship.sh（一条命令发布）、voxel-forge（造型工坊）
 shots/              截图（唯一存放处，整目录不入库；见 docs/assets/conventions.md）
 docs/               INDEX 索引 + systems / state / decisions / journal / checklists / assets
 ```
@@ -88,8 +88,8 @@ docs/               INDEX 索引 + systems / state / decisions / journal / check
 - **测试场景只保留主场景**：新需求在主场景新建地块文件（`config/plots/*.json`），由动态拼合
   自动分配位置与工位，不新建演示页、不手写绝对坐标（见 `AGENTS.md`）。
 - **每次任务完成都要更新线上并贴链接**：`npm run ship` 一条命令完成「构建 → 推 main → 重建 `preview`
-  分支产物」，线上固定地址 <https://xuwanc.github.io/playtest-harness/> 随之更新，**链接永远是同一条**。
-  沙盒隧道（`*.app.workbuddy.host`）只用于本地临时调试，不作为对外链接。
+  分支 → 发沙箱外链」，链接由 `npm run ship` 当次输出、**发多少次都是同一条**。
+  托管 Pages 暂时搁置（Gitee Pages 要网页端手动启动），`npm run ship --pages` 留作后路。
 - **协同推送**：沙箱重建后 git 凭证会丢，`ship.sh` 会自动从 `~/.config/workbuddy/github.token` 恢复；
   多 agent 场景下各自推**同名功能分支**、经合并闸门并 main，再由闸门跑一次 `npm run ship` 发布。详见
   [`docs/systems/multi-agent-workflow.md`](docs/systems/multi-agent-workflow.md) §1。

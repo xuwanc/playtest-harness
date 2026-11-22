@@ -1,0 +1,1168 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>动画模块结构图 · v0.9.377</title>
+<style>
+  :root{
+    --bg:#0d1117; --panel:#151b24; --panel2:#1b232e; --line:#243040;
+    --fg:#dbe4ee; --dim:#8b98a8; --dim2:#6b7787;
+    --anim:#4ad3b0; --anim-bg:rgba(74,211,176,.12);
+    --driver:#f0a656; --driver-bg:rgba(240,166,86,.12);
+    --hot:#e8615a;
+  }
+  *{box-sizing:border-box;-webkit-text-size-adjust:100%}
+  html,body{margin:0;padding:0;background:var(--bg);overflow-x:hidden}
+  body{
+    color:var(--fg);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+    font-size:15px;line-height:1.72;
+    font-variant-numeric:tabular-nums;
+  }
+  .wrap{
+    max-width:900px;margin:0 auto;
+    padding:clamp(20px,5vw,40px) clamp(18px,5vw,44px) 88px;
+  }
+  h1{font-size:clamp(21px,5.6vw,29px);line-height:1.3;margin:0 0 10px;letter-spacing:-.01em}
+  h2{
+    font-size:clamp(16px,4.2vw,19px);margin:44px 0 6px;padding-top:22px;
+    border-top:1px solid var(--line);letter-spacing:-.005em;
+  }
+  h2 .n{color:var(--dim2);font-weight:400;margin-right:8px;font-size:.86em}
+  h3{font-size:15px;margin:26px 0 8px;color:var(--fg)}
+  p{margin:10px 0}
+  .lead{color:var(--dim);font-size:14px;margin:0 0 4px}
+  .meta{color:var(--dim2);font-size:12.5px;margin-bottom:22px}
+  code,.mono{
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    font-size:.88em;background:rgba(255,255,255,.055);
+    padding:1px 5px;border-radius:4px;word-break:break-word;
+  }
+  strong{color:#fff;font-weight:600}
+  a{color:var(--anim)}
+
+  /* ---- 摘要 ---- */
+  .summary{
+    background:linear-gradient(160deg,#161e28,#121821);
+    border:1px solid var(--line);border-radius:14px;
+    padding:clamp(16px,4.5vw,24px);margin:18px 0 8px;
+  }
+  .kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:14px}
+  @media(min-width:560px){.kpis{grid-template-columns:repeat(4,minmax(0,1fr))}}
+  .kpi{background:rgba(255,255,255,.035);border-radius:10px;padding:10px 12px;min-width:0}
+  .kpi b{display:block;font-size:clamp(18px,4.8vw,23px);line-height:1.25;color:#fff;font-weight:650}
+  .kpi span{display:block;font-size:11.5px;color:var(--dim2);line-height:1.5}
+  .splitbar{display:flex;height:9px;border-radius:6px;overflow:hidden;margin-top:16px}
+  .splitbar i{display:block;height:100%}
+  .splitbar i.a{background:var(--anim)}
+  .splitbar i.d{background:var(--driver)}
+  .legend{display:flex;flex-wrap:wrap;gap:14px;margin-top:9px;font-size:12px;color:var(--dim)}
+  .dot{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;vertical-align:middle}
+  .dot.a{background:var(--anim)} .dot.d{background:var(--driver)}
+
+  /* ---- 通用卡 ---- */
+  .card{
+    background:var(--panel);border:1px solid var(--line);border-radius:12px;
+    padding:14px 16px;margin:12px 0;
+  }
+  .card.tight{padding:12px 14px}
+  .card h4{margin:0 0 6px;font-size:14.5px;font-weight:600}
+  .card p{margin:6px 0;font-size:13.5px;color:var(--dim)}
+  .card p strong{color:var(--fg)}
+
+  /* ---- 层卡（树叶子） ---- */
+  details.layer{
+    background:var(--panel);border:1px solid var(--line);border-radius:10px;
+    margin:7px 0;overflow:hidden;
+  }
+  details.layer[open]{background:var(--panel2);border-color:#2c3a4d}
+  details.layer>summary{
+    list-style:none;cursor:pointer;padding:9px 12px;
+    display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:baseline;gap:9px;
+  }
+  details.layer>summary::-webkit-details-marker{display:none}
+  .oid{
+    font-family:ui-monospace,Menlo,monospace;font-size:11.5px;color:var(--dim2);
+    min-width:36px;text-align:right;
+  }
+  .lid{font-weight:600;font-size:14px;letter-spacing:-.005em;word-break:break-word}
+  .lid em{font-style:normal;color:var(--dim2);font-weight:400;font-size:11.5px;margin-left:6px}
+  .lbody{padding:0 12px 12px}
+  .tags{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 9px}
+  .tag{
+    font-size:11px;padding:1px 7px;border-radius:999px;line-height:1.65;
+    background:rgba(255,255,255,.05);color:var(--dim);
+  }
+  .tag.a{background:var(--anim-bg);color:var(--anim)}
+  .tag.d{background:var(--driver-bg);color:var(--driver)}
+  .tag.hot{background:rgba(232,97,90,.14);color:#f08a84}
+  .tag.sm{background:rgba(169,216,255,.10);color:#a9d8ff}
+  .duty{font-size:13.5px;color:var(--fg);margin:0 0 9px}
+  .duty small{color:var(--dim2);font-size:12.5px}
+
+  /* ---- 层级树 ---- */
+  .tree{margin:12px 0 0}
+  .tree summary{list-style:none;cursor:pointer}
+  .tree summary::-webkit-details-marker{display:none}
+  .tnode>summary{
+    position:relative;
+    display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:baseline;gap:9px;
+    padding:7px 4px 7px 16px;border-radius:7px;
+  }
+  /* 折叠箭头：绝对定位，不占 grid 的格子 */
+  .tnode>summary::before{
+    content:"▸";position:absolute;left:2px;top:7px;
+    font-size:11px;color:#8b98a8;line-height:1.4;
+    transition:transform .15s;transform-origin:5px 5px;
+  }
+  .tnode[open]>summary::before{transform:rotate(90deg)}
+  .tnode>summary:hover{background:rgba(255,255,255,.03)}
+  /* 层节点用的是 details.layer 的卡片样式，这里只补回它的内边距 */
+  .tnode.layer>summary{padding:9px 12px 9px 22px}
+  .tnode.layer>summary::before{left:9px;top:11px}
+  .tk{
+    font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--dim2);
+    min-width:34px;text-align:right;
+  }
+  .tn{font-size:13.5px;font-weight:600;color:var(--fg);word-break:break-word}
+  .tn em{font-style:normal;font-weight:400;color:var(--dim2);font-size:11.5px;margin-left:6px}
+  .tm{font-size:11px;color:var(--dim2);white-space:nowrap;text-align:right}
+  .tkids{margin-left:12px;padding-left:14px;border-left:1px solid rgba(255,255,255,.14)}
+  .troot>summary{
+    background:rgba(74,211,176,.06);border:1px solid rgba(74,211,176,.22);
+    padding:9px 11px;border-radius:9px;margin-bottom:8px;
+  }
+  .troot>summary .tn{color:var(--anim)}
+  .tstage>summary{padding-top:9px;padding-bottom:2px}
+  .tstage>summary .tn{font-size:12.5px;letter-spacing:.05em;color:var(--dim)}
+  .chev{color:var(--dim2);font-size:11px;transition:transform .15s}
+  .tnode[open]>summary .chev{transform:rotate(90deg)}
+  .bg{
+    font-size:10.5px;padding:1px 7px;border-radius:999px;line-height:1.7;
+    white-space:nowrap;display:inline-block;
+  }
+  .bg.fsm{background:var(--anim-bg);color:var(--anim)}
+  .bg.ro{background:rgba(169,216,255,.10);color:#a9d8ff}
+  .bg.pure{background:rgba(255,255,255,.045);color:var(--dim2)}
+  .bg.todo{background:rgba(232,97,90,.14);color:#f08a84}
+
+  /* 窄屏树节点：名称占一行、元信息折到名称下面，避免三层挤在一行 */
+  @media (max-width:520px){
+    .tnode>summary{grid-template-columns:auto minmax(0,1fr);row-gap:1px}
+    .tnode>summary>.tm{
+      grid-column:2;text-align:left;white-space:normal;
+      font-size:10.5px;color:var(--dim2);
+    }
+    .tnode.layer>summary>.tm{padding-top:1px}
+  }
+
+  /* ---- 表格 ---- */
+  .tw{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:8px 0 2px;border-radius:8px;max-width:100%}
+  table{border-collapse:collapse;width:100%;min-width:430px;font-size:12.8px}
+  th,td{text-align:left;padding:6px 9px;border-bottom:1px solid rgba(255,255,255,.055);vertical-align:top}
+  th{color:var(--dim2);font-weight:500;font-size:11.5px;letter-spacing:.02em;white-space:nowrap}
+  td.num,th.num{text-align:right;color:var(--dim);white-space:nowrap}
+  tr:last-child td{border-bottom:none}
+  td .mono{background:none;padding:0;color:#a9d8ff;font-size:.95em}
+  td.d{color:var(--dim)}
+  table.blocks td:nth-child(1){min-width:112px}
+  table.blocks td:nth-child(1) .mono{white-space:nowrap}
+  table.legal td{text-align:center;font-family:ui-monospace,Menlo,monospace;font-size:11.5px;padding:5px 4px}
+  table.legal td:first-child{text-align:left;font-family:inherit;font-size:12.5px}
+  table.legal .yes{color:var(--anim)}
+  table.legal .no{color:#39424f}
+  table.legal th{text-align:center}
+  table.legal th:first-child{text-align:left}
+
+  /* 窄屏：表格不横滑、不裁切 —— 每行拆成「标题 / 数值 / 说明」两级。 */
+  @media (max-width:620px){
+    .tw{overflow-x:visible}
+    table{min-width:0}
+    table.blocks thead,
+    table.kv thead{display:none}
+
+    table.blocks tr{
+      display:grid;grid-template-columns:minmax(0,1fr) auto;
+      gap:1px 10px;padding:10px 0 10px 9px;
+      border-bottom:1px solid rgba(255,255,255,.10);
+      border-left:2px solid rgba(255,255,255,.07);
+    }
+    table.blocks td{border:none;padding:0;display:block;min-width:0}
+    table.blocks td:nth-child(1){grid-area:1/1;font-weight:600;font-size:12.8px}
+    table.blocks td:nth-child(1) .mono{white-space:normal;word-break:break-all}
+    table.blocks td:nth-child(2){grid-area:1/2;text-align:right;font-size:11.5px;color:var(--dim2)}
+    table.blocks td:nth-child(3){grid-area:2/1/2/3;margin-top:3px;color:var(--dim);font-size:12.5px;line-height:1.62}
+
+    table.kv tr{
+      display:grid;grid-template-columns:34px minmax(0,1fr) auto 42px;
+      gap:0 8px;padding:8px 6px 8px 9px;
+      border-bottom:1px solid rgba(255,255,255,.06);
+      border-left:2px solid transparent;
+    }
+    table.kv tr.pa{border-left-color:var(--anim)}
+    table.kv tr.pd{border-left-color:var(--driver)}
+    table.kv td{border:none;padding:0;min-width:0}
+    table.kv td:nth-child(1){grid-area:1/1;text-align:right;font-size:11px;color:var(--dim2);padding-top:3px}
+    table.kv td:nth-child(2){grid-area:1/2;font-size:13px;font-weight:600}
+    table.kv td:nth-child(5){grid-area:1/3;text-align:right;font-size:13px;color:var(--fg)}
+    table.kv td:nth-child(7){grid-area:1/4;text-align:right;font-size:10.5px;color:var(--dim2);padding-top:4px}
+    table.kv td:nth-child(7)::before{content:"写 "}
+    table.kv td:nth-child(3),
+    table.kv td:nth-child(4),
+    table.kv td:nth-child(6){display:none}
+
+    /* 台账：三项竖排 —— 项 / 位置 / 说明，避免长路径挤在右上角 */
+    table.blocks.ledger tr{
+      display:grid;grid-template-columns:minmax(0,1fr);
+      gap:3px;padding:11px 0 11px 9px;
+      border-bottom:1px solid rgba(255,255,255,.10);
+      border-left:2px solid rgba(255,255,255,.07);
+    }
+    table.blocks.ledger td{border:none;padding:0;display:block;min-width:0;grid-area:auto}
+    table.blocks.ledger td:nth-child(1){grid-area:auto;font-weight:600;font-size:13px}
+    table.blocks.ledger td:nth-child(2){grid-area:auto;text-align:left;font-size:11px;color:var(--dim2)}
+    table.blocks.ledger td:nth-child(3){grid-area:auto;font-size:12.5px;color:var(--dim);line-height:1.65}
+
+    /* 合法边矩阵：窄屏转成「from → 能去哪」一行 */
+    table.legal{font-size:12px}
+  }
+
+  /* ---- 条形 ---- */
+  .bars{margin:14px 0 6px}
+  .bar-row{display:flex;align-items:center;gap:9px;margin:0 0 7px;font-size:12.5px}
+  .bar-row .bl{width:94px;flex:0 0 94px;color:var(--dim);font-family:ui-monospace,Menlo,monospace;font-size:11px;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .bar-row .bt{flex:1 1 auto;height:9px;background:rgba(255,255,255,.045);border-radius:5px;overflow:hidden;min-width:0}
+  .bar-row .bt i{display:block;height:100%;border-radius:5px;min-width:3px}
+  .bar-row .bv{width:42px;flex:0 0 42px;text-align:right;color:var(--dim2);font-size:11.5px}
+  .bar-row .bt i.a{background:linear-gradient(90deg,#2f8f78,#4ad3b0)}
+  .bar-row .bt i.d{background:linear-gradient(90deg,#a86f2d,#f0a656)}
+
+  /* ---- 状态机图 ---- */
+  .fsmcard{margin:14px 0}
+  .fsmhead{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline;margin-bottom:2px}
+  .fsmhead h4{margin:0;font-size:14.5px}
+  .fsmhead .mono{font-size:12px}
+  .fsmloc{font-size:11.5px;color:var(--dim2);margin:0 0 4px}
+  .fsm{list-style:none;margin:10px 0 0;padding:0}
+  .fsm .st{
+    position:relative;border:1px solid var(--line);border-radius:8px;
+    padding:6px 10px;background:rgba(255,255,255,.025);
+    display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;
+  }
+  .fsm .st b{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;color:#fff;font-weight:600}
+  .fsm .st span{font-size:12px;color:var(--dim)}
+  .fsm .st.entry{border-color:rgba(74,211,176,.45);background:rgba(74,211,176,.07)}
+  .fsm .st.bad{border-color:rgba(232,97,90,.35);background:rgba(232,97,90,.06)}
+  .fsm .tr{position:relative;padding:6px 0 6px 26px;min-height:32px}
+  .fsm .tr::before{
+    content:"";position:absolute;left:8px;top:0;bottom:0;width:1px;
+    background:linear-gradient(var(--line),var(--dim2));
+  }
+  .fsm .tr::after{
+    content:"";position:absolute;left:5px;bottom:0;width:0;height:0;
+    border-left:3.5px solid transparent;border-right:3.5px solid transparent;
+    border-top:5px solid var(--dim2);
+  }
+  .fsm .tr em{display:block;font-style:normal;font-size:12.2px;color:var(--fg);line-height:1.55}
+  .fsm .tr span{display:block;font-size:11.5px;color:var(--dim2);line-height:1.5}
+  .fsm .tr.back::before{background:repeating-linear-gradient(var(--line) 0 3px,transparent 3px 6px)}
+  /* 回边不画向下三角 —— 那会读成「继续往下」。改成一个回转箭头。 */
+  .fsm .tr.back::after{
+    content:"↩";border:none;width:auto;height:auto;left:2px;bottom:1px;
+    font-size:10px;line-height:1;color:var(--anim);opacity:.8;
+  }
+  .fsm .tr.back em{color:var(--anim)}
+  .fsmnote{font-size:12px;color:var(--dim2);margin:9px 0 0;line-height:1.65}
+  .fsmnote b{color:var(--dim)}
+
+  /* ---- 顺序流 ---- */
+  .flow{display:flex;flex-direction:column;gap:0;margin:14px 0}
+  .step{
+    display:grid;grid-template-columns:46px 1fr;gap:12px;padding:9px 0;
+    border-bottom:1px dashed rgba(255,255,255,.07);
+  }
+  .step:last-child{border-bottom:none}
+  .step .o{
+    font-family:ui-monospace,Menlo,monospace;font-size:11.5px;color:var(--dim2);
+    padding-top:2px;text-align:right;
+  }
+  .step .t b{font-size:13.5px;color:#fff;font-weight:600}
+  .step .t span{display:block;font-size:12.5px;color:var(--dim);line-height:1.6}
+
+  ul{margin:8px 0;padding-left:18px}
+  li{margin:5px 0;font-size:13.5px;color:var(--dim)}
+  li strong{color:var(--fg)}
+  .warn{
+    border-left:2px solid var(--hot);background:rgba(232,97,90,.07);
+    padding:10px 14px;border-radius:0 8px 8px 0;margin:14px 0;font-size:13px;
+  }
+  .note{
+    border-left:2px solid var(--driver);background:rgba(240,166,86,.06);
+    padding:10px 14px;border-radius:0 8px 8px 0;margin:14px 0;font-size:13px;
+  }
+  .foot{margin-top:48px;padding-top:18px;border-top:1px solid var(--line);
+    color:var(--dim2);font-size:12px;line-height:1.7}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>动画模块结构图</h1>
+  <p class="lead">15 层 · 1492 行展开 · 7 个状态机 · 一个帧板</p>
+  <p class="meta">playtest-harness · v0.9.377 · 行数由 <code>node scripts/layer-audit.mjs</code> 按 AST 生成，状态转移逐条抄自源码</p>
+
+  <div class="card" style="border-color:rgba(74,211,176,.32)">
+    <p style="margin:0;font-size:13.5px">这张图讲的是<strong>结构</strong>（谁调谁、谁写哪些通道），讲不了<strong>算术</strong>。
+    想知道「这一帧骨盆为什么在 −4.3cm」「停步那 5 个时钟怎么互相等」——
+    <a id="to-explainer" href="./anim-lower-explainer.html">下盘这一帧到底算了什么</a> 用一条真实剧本逐帧拆开。</p>
+  </div>
+  <script>
+    // 外链靠 `?sharecode=` 授权：站内相对链接必须把它带上，否则点过去是 403。
+    (function () {
+      var a = document.getElementById('to-explainer');
+      var q = location.search;
+      if (a && q) a.href = './anim-lower-explainer.html' + q;
+    })();
+  </script>
+
+  <!-- ============ 摘要 ============ -->
+  <div class="summary">
+    <p style="margin:0;font-size:13.5px;color:var(--dim)">
+      一帧的执行是 15 个具名函数按 <code>order</code> 串起来：<b style="color:#fff">帧首复位</b> →
+      <b style="color:#fff">下盘装配</b> → <b style="color:#fff">语义姿态叠加</b> →
+      <b style="color:#fff">驱动修正</b> → <b style="color:#fff">落盘与 IK</b>。
+      层之间<strong>不靠返回值链</strong>交接，靠共享的帧板（<code>FrameBoard</code>），所以任何一层都能单独关权重做 A/B。
+    </p>
+    <div class="kpis">
+      <div class="kpi"><b>15</b><span>层（含 base）</span></div>
+      <div class="kpi"><b>1626</b><span>展开行数</span></div>
+      <div class="kpi"><b>7</b><span>状态机</span></div>
+      <div class="kpi"><b>4</b><span>待改造项<br>（另 5 项已裁决不做）</span></div>
+    </div>
+    <div class="splitbar">
+      <i class="a" style="width:64.4%"></i><i class="d" style="width:35.6%"></i>
+    </div>
+    <div class="legend">
+      <span><i class="dot a"></i>语义层 9 层 · 1048 行 · 64%</span>
+      <span><i class="dot d"></i>驱动层 6 层 · 578 行 · 36%</span>
+    </div>
+    <p style="margin:12px 0 0;font-size:12.5px;color:var(--dim2)">
+      分界判据只有一句：<strong>这层写的是 <code>framePose</code>（角色想做什么）还是 <code>bone.rotation</code>（骨骼怎么摆才能做到）</strong>。
+      状态机几乎全在<b style="color:#fff">下盘与脚</b>：15 层里 9 层没有任何跨帧赋值。
+    </p>
+  </div>
+
+  <!-- ============ 1 层级树 ============ -->
+  <h2><span class="n">01</span>层级树</h2>
+  <p class="lead">从帧入口逐级展开 —— 帧 → 阶段 → 层 → 内部块。徽章说明这一层有没有跨帧记忆。</p>
+  <div class="legend" style="margin:2px 0 10px">
+    <span><span class="bg fsm">⚙ 状态机</span> 自己推进</span>
+    <span><span class="bg ro">↘ 只读</span> 读别人的状态</span>
+    <span><span class="bg pure">· 纯叠加</span> 关掉不留痕</span>
+  </div>
+
+  <div class="tree">
+
+    <details class="tnode troot" open>
+      <summary>
+        <span class="tk">帧</span>
+        <span class="tn">runFrame <em>组合根 · 一帧一次</em></span>
+        <span class="tm">15 层 · 1492 行 · 25 mark</span>
+      </summary>
+      <div class="tkids">
+
+        <!-- ===== A ===== -->
+        <details class="tnode tstage" open>
+          <summary><span class="tk">A</span><span class="tn">帧首复位 · 1 层</span><span class="tm">31 行</span></summary>
+          <div class="tkids">
+            <details class="tnode layer" open>
+              <summary>
+                <span class="oid">0</span>
+                <span class="lid">base <em>runBase · 31 行</em></span>
+                <span class="tm"><span class="bg pure">· 纯复位</span></span>
+              </summary>
+              <div class="lbody">
+                <div class="tags"><span class="tag d">driver</span><span class="tag">1 mark</span><span class="tag">5 状态写</span></div>
+                <p class="duty">把骨架摆回静止形态 —— 全栈唯一的起点。它从过渡层里拆出来不是为了好看：在此之前「整栈权重」没有意义，因为没有任何东西定义「权重 0」长什么样。</p>
+                <p class="duty"><small>副作用：复位骨盆累加器、清探针、给每帧一个确定的零点。它必须排第一，否则后面所有 <code>+=</code> 都加在上一帧的残骸上。</small></p>
+              </div>
+            </details>
+          </div>
+        </details>
+
+        <!-- ===== B ===== -->
+        <details class="tnode tstage" open>
+          <summary><span class="tk">B</span><span class="tn">下盘装配 · 1 层</span><span class="tm">509 行</span></summary>
+          <div class="tkids">
+            <details class="tnode layer" open>
+              <summary>
+                <span class="oid">100</span>
+                <span class="lid">1.0 lower <em>runLower · 509 行</em></span>
+                <span class="tm"><span class="bg fsm">⚙ 停步偏航</span></span>
+              </summary>
+              <div class="lbody">
+                <div class="tags"><span class="tag a">anim</span><span class="tag">locomotion</span><span class="tag hot">最重</span><span class="tag">4 mark</span><span class="tag">19 状态写</span></div>
+                <p class="duty"><strong>下盘 + 帧首输入。</strong>从「这一帧持什么武器、按没按攻击、往哪走」一路算到「骨盆该沉多少、脚该被 IK 钉在哪」。上半身从 <code>1.1</code> 起由后面的层接着叠。</p>
+                <p class="duty"><small>它同时产出 <code>ikBase</code> / <code>ikCfg</code> / <code>speedRatio</code> 这些驱动中间量，但那些只是交给 <code>3.0 spine</code> 的读数、不落骨骼 —— 判据问的是「写到哪里」，不是「算什么」。</small></p>
+                <div class="tw">
+                  <table class="blocks">
+                    <thead><tr><th>内部块</th><th class="num">行</th><th>干什么</th></tr></thead>
+                    <tbody>
+                      <tr><td><span class="mono">runLower</span></td><td class="num">60</td><td class="d">帧首抄入参 + 按顺序调度下面九个</td></tr>
+                      <tr><td><span class="mono">stepArmedIdle</span></td><td class="num">34</td><td class="d">持械待机偏移，换武器淡入 → <code>readyW</code> / <code>landPulse</code></td></tr>
+                      <tr><td><span class="mono">stepAttackLayer</span></td><td class="num">47</td><td class="d">攻击权重分层；蓄力 / 引导时保持真实步态 → <code>attacking</code> / 跨步量</td></tr>
+                      <tr><td><span class="mono">stepHipYaw</span></td><td class="num">39</td><td class="d">下盘偏航：连续、限幅、指数平滑，<strong>绝不 angle-wrap</strong></td></tr>
+                      <tr><td><span class="mono">stepStopYawDigest</span></td><td class="num">71</td><td class="d">停步时把残留偏航一点点消化掉（<code>1.3 stop</code>）· <a href="#fsm-yaw">状态机 ⑥</a></td></tr>
+                      <tr><td><span class="mono">stepGait</span></td><td class="num">26</td><td class="d">程序化步态求解 → 相位 / 步幅 / 驱动（<code>1.2 gait</code>）</td></tr>
+                      <tr><td><span class="mono">stepStopSettle</span></td><td class="num">26</td><td class="d">停步收相：门控与相位扫掠在 <code>anim/locomotion-stop.ts</code></td></tr>
+                      <tr><td><span class="mono">stepMoveTakeover</span></td><td class="num">18</td><td class="d">移动接管：从停步姿态切回步态</td></tr>
+                      <tr><td><span class="mono">stepStopInertia</span></td><td class="num">87</td><td class="d">停步惯性：最后一步踩出去 + 身体微前移再收回（<code>1.5 inertia</code>）</td></tr>
+                      <tr><td><span class="mono">stepLowerOffsets</span></td><td class="num">102</td><td class="d">下盘偏移：先记 IK 基准，再把惯性 / 驼背 / 体态 / 停步的位移摊上去（<code>1.7</code>）</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p class="duty" style="margin-top:9px"><small>顺序禁区：它整段排在 <code>2.0 combat</code> 之前，因为 <code>pelvisAccum.hips</code> 就是 <code>framePose.joints[hips].p</code> 的别名。<code>blendCombatPose</code> 会按权重混这个对象 —— 写骨盆的段跑到 blend 之后，位移就逃出权重之外了。</small></p>
+              </div>
+            </details>
+          </div>
+        </details>
+
+        <!-- ===== C ===== -->
+        <details class="tnode tstage" open>
+          <summary><span class="tk">C</span><span class="tn">语义姿态层 · 8 层</span><span class="tm">437 行</span></summary>
+          <div class="tkids">
+
+            <details class="tnode layer">
+              <summary>
+                <span class="oid">110</span>
+                <span class="lid">1.1 stance <em>stepStanceLayer · 34 行</em></span>
+                <span class="tm"><span class="bg pure">· 纯叠加</span></span>
+              </summary>
+              <div class="lbody">
+                <div class="tags"><span class="tag a">anim</span><span class="tag">locomotion</span><span class="tag">1 mark</span></div>
+                <p class="duty">持械站姿：躯干朝向偏移 + 侧倾，外加推进战斗姿态权重。<small>编号 1.1 却排在 <code>1.x</code> 那一串之后执行 —— 它需要步态的最终相位，所以 <code>order</code> 才是唯一权威。</small></p>
+              </div>
+            </details>
+
+            <details class="tnode layer" open>
+              <summary>
+                <span class="oid">120</span>
+                <span class="lid">2.0 combat <em>stepCombatLayer · 220 行</em></span>
+                <span class="tm"><span class="bg ro">↘ 读攻击段</span></span>
+              </summary>
+              <div class="lbody">
+                <div class="tags"><span class="tag a">anim</span><span class="tag">action</span><span class="tag hot">第三重</span><span class="tag">2 状态写</span></div>
+                <p class="duty"><strong>在步态姿态之上叠一层「这一击该长什么样」，再按 <code>combatPoseW</code> 混回去。</strong>剪辑给的是绝对量（躯干该转到哪、剑身仰角多少），所以必须先记下「不打这一击是什么姿态」，写完全套再来混合。</p>
+                <p class="duty"><small>它不推进攻击状态机（那是 Core 的 <a href="#fsm-attack">①</a>），只把 <code>phase</code> 翻译成两个连续权重：<code>attackBlend</code> 管下盘、<code>combatPoseW</code> 管上半身。两个权重不是冗余 —— 起手 0.2s 的招式，上半身 0.1s 就位、下盘要慢，合成一个必然一边错。</small></p>
+                <div class="tw">
+                  <table class="blocks">
+                    <thead><tr><th>内部块</th><th class="num">行</th><th>干什么</th></tr></thead>
+                    <tbody>
+                      <tr><td><span class="mono">stepCombatLayer</span></td><td class="num">31</td><td class="d">层入口：捕获基准 → 解姿态 → 按权重掺回</td></tr>
+                      <tr><td><span class="mono">applyCombatPose</span></td><td class="num">116</td><td class="d">按武器分派（剑 / 大剑 / 匕首 / 长枪 / 弓 / 法杖）</td></tr>
+                      <tr><td><span class="mono">posePhaseU</span></td><td class="num">34</td><td class="d">本帧的剪辑时间轴 0..1（0 = 蓄势满，1 = 挥出满）</td></tr>
+                      <tr><td><span class="mono">solveSwingFor</span></td><td class="num">46</td><td class="d">解本帧姿态 + 段切换处做短过渡（连击时进度从 1 跳回 0）</td></tr>
+                      <tr><td><span class="mono">writeSwingPose</span></td><td class="num">53</td><td class="d">写骨骼：手臂三轴 + 肘是绝对量，躯干 / 骨盆是叠加量</td></tr>
+                      <tr><td><span class="mono">applyStep</span></td><td class="num">31</td><td class="d">攻击跨步：左右腿交替 + 重心下沉</td></tr>
+                      <tr><td><span class="mono">writeBowShot</span></td><td class="num">51</td><td class="d">弓：拉弓一条剪辑、撒放一条，中间用姿态混合接上</td></tr>
+                      <tr><td><span class="mono">buildAttackReference</span></td><td class="num">18</td><td class="d">攻击基准姿势 —— 剪辑作者写关键帧时的「零点」</td></tr>
+                      <tr><td><span class="mono">captureBasePose</span> / <span class="mono">blendCombatPose</span></td><td class="num">4 / 7</td><td class="d">基准快照与混合公式都已搬进 <code>anim/pose-blender.ts</code>，这里只剩调用</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </details>
+
+            <details class="tnode layer">
+              <summary>
+                <span class="oid">130</span>
+                <span class="lid">2.05 channel <em>stepChannelLayer · 21 行</em></span>
+                <span class="tm"><span class="bg pure">· 纯叠加</span></span>
+              </summary>
+              <div class="lbody">
+                <div class="tags"><span class="tag a">anim</span><span class="tag">action</span></div>
+                <p class="duty">法杖引导：采样 <code>staff.channel</code> 剪辑 + 法球脉动。<small>刻意不进近战状态机 —— 引导与连击可以同时存在。</small></p>
+              </div>
+            </details>
+
+            <details class="tnode layer">
+              <summary>
+                <span class="oid">140</span>
+                <span class="lid">2.06 link <em>stepLinkLayer · 35 行</em></span>
+                <span class="tm"><span class="bg pure">· 纯叠加</span></span>
+              </summary>
+              <div class="lbody">
+                <div class="tags"><span class="tag a">anim</span><span class="tag">action</span><span class="tag">调 <span class="mono">applyLinkPose</span></span></div>
+                <p class="duty">派生招姿态（举盾前撞等），按 <code>link.progress</code> 独立驱动，与 <code>combat.phase</code> 正交。<small>末尾顺手取 <code>torsoPitchForBlade</code> —— 原注释要求它「在姿态层刚写完、受击之前」取，这个位置是那条约束的落点。</small></p>
+              </div>
+            </details>
+
+            <details class="tnode layer">
+              <summary>
+                <span class="oid">160</span>
+                <span class="lid">2.5 hurt <em>stepHurtLayer · 54 行</em></span>
+                <span class="tm"><span class="bg pure">· 纯叠加</span></span>
+              </summary>
+              <div class="lbody">
+                <div class="tags"><span class="tag a">anim</span><span class="tag">overlay</span><span class="tag">调 <span class="mono">applyHurt</span></span></div>
+                <p class="duty">受击分层覆盖：上半身倾斜 / 侧倾 / 肩部扭转、头部、手臂、腿，一层一个量。<small><code>combatSpin</code> 必须在写受击<strong>之前</strong>取 —— 头部补偿只抵消主动旋身，受击带来的肩部扭转该让头跟着偏。</small></p>
+              </div>
+            </details>
+
+            <details class="tnode layer">
+              <summary>
+                <span class="oid">200</span>
+                <span class="lid">2.6 lean <em>stepLean · 22 行</em></span>
+                <span class="tm"><span class="bg pure">· 纯叠加</span></span>
+              </summary>
+              <div class="lbody">
+                <div class="tags"><span class="tag a">anim</span><span class="tag">overlay</span></div>
+                <p class="duty">惯性倾斜：启动前倾 / 刹车后仰 / 绕圈侧倾，受击时减半。<small>算式自 v0.9.323 拆出时逐字未动。</small></p>
+              </div>
+            </details>
+
+            <details class="tnode layer">
+              <summary>
+                <span class="oid">210</span>
+                <span class="lid">2.7 land <em>stepLand · 24 行</em></span>
+                <span class="tm"><span class="bg pure">· 纯叠加</span></span>
+              </summary>
+              <div class="lbody">
+                <div class="tags"><span class="tag a">anim</span><span class="tag">overlay</span><span class="tag">写骨盆</span></div>
+                <p class="duty">跳跃 / 落地蓄力缓冲：屈膝 + 髋前倾 + 重心下沉脉冲。<small>纯姿态叠加，不写 Core 的 <code>position</code> / <code>velocity</code>；下沉走 <code>addPelvisY</code> 记进预算账。</small></p>
+              </div>
+            </details>
+
+            <details class="tnode layer">
+              <summary>
+                <span class="oid">220</span>
+                <span class="lid">2.8 step <em>stepStride · 20 行</em></span>
+                <span class="tm"><span class="bg pure">· 纯叠加</span></span>
+              </summary>
+              <div class="lbody">
+                <div class="tags"><span class="tag a">anim</span><span class="tag">action</span><span class="tag">写骨盆</span></div>
+                <p class="duty">挥击跨步的<strong>腿关节部分</strong>；上半身的跨步由 <code>2.0 combat</code> 的 <code>applyStep</code> 负责。<small>两者分工按「写腿」还是「写躯干/骨盆轨迹」划的，不是按调用顺序。</small></p>
+              </div>
+            </details>
+
+          </div>
+        </details>
+
+        <!-- ===== D ===== -->
+        <details class="tnode tstage">
+          <summary><span class="tk">D</span><span class="tn">驱动修正 · 4 层</span><span class="tm">84 行</span></summary>
+          <div class="tkids">
+
+            <details class="tnode layer">
+              <summary>
+                <span class="oid">230</span>
+                <span class="lid">2.82 heel-toe <em>stepHeelToe · 20 行</em></span>
+                <span class="tm"><span class="bg pure">· 纯叠加</span></span>
+              </summary>
+              <div class="lbody">
+                <div class="tags"><span class="tag d">driver</span></div>
+                <p class="duty">前掌折角：只改 <code>ball.rotation.x</code>，<strong>不动 IK 锚点</strong> —— 所以加它不会引入滑步。</p>
+              </div>
+            </details>
+
+            <details class="tnode layer">
+              <summary>
+                <span class="oid">240</span>
+                <span class="lid">2.85 shoulder <em>stepShoulder · 7 行</em></span>
+                <span class="tm"><span class="bg pure">· 纯叠加</span></span>
+              </summary>
+              <div class="lbody">
+                <div class="tags"><span class="tag d">driver</span><span class="tag">1 状态写</span></div>
+                <p class="duty">上臂根部位移（耸肩）。只剩「算比例 → 转交骨架 → 记读数」。<small>几何已送回 <code>voxel-rig-skeleton.ts</code> 的 <code>applyShoulder(input)</code>：它零 deps，因为骨架闭包里直接摸得到 <code>segLen</code> / <code>bodyW</code> / <code>torsoTopY</code>。</small></p>
+              </div>
+            </details>
+
+            <details class="tnode layer">
+              <summary>
+                <span class="oid">250</span>
+                <span class="lid">2.88 balance <em>stepBalance · 10 行</em></span>
+                <span class="tm"><span class="bg pure">· 纯叠加</span></span>
+              </summary>
+              <div class="lbody">
+                <div class="tags"><span class="tag d">driver</span></div>
+                <p class="duty">自动重心修正：把骨盆往质心偏的那一侧挪回几毫米。<small>只写 <code>hips.x</code>，排在 <code>2.9 stretch</code> 之前，因为 stretch 之后足部 IK 要读形变后的脚位。</small></p>
+              </div>
+            </details>
+
+            <details class="tnode layer">
+              <summary>
+                <span class="oid">260</span>
+                <span class="lid">2.9 stretch <em>stepStretch · 27 行</em></span>
+                <span class="tm"><span class="bg pure">· 纯叠加</span></span>
+              </summary>
+              <div class="lbody">
+                <div class="tags"><span class="tag d">driver</span><span class="tag">1 状态写</span><span class="tag">必须最后</span></div>
+                <p class="duty">四肢 squash &amp; stretch + 命中脉冲。<small>只影响骨骼长度与粗细，不写 <code>position</code> / <code>rotation</code>，所以不会和受击、跨步打架。必须排在所有姿态层之后、朝向与 IK 之前 —— 足部 IK 读的是<strong>形变后</strong>的 <code>footTip</code> 世界坐标。</small></p>
+                <p class="duty"><small>两个跨帧量（<code>impactPulse</code> / <code>stretch</code>）收在 <code>OverlayState</code> 里：它们每帧<strong>整体赋值</strong>，捕获引用会读到上一帧那份。</small></p>
+              </div>
+            </details>
+
+          </div>
+        </details>
+
+        <!-- ===== E ===== -->
+        <details class="tnode tstage" open>
+          <summary><span class="tk">E</span><span class="tn">落盘与 IK · 1 层（含帧尾）</span><span class="tm">458 行</span></summary>
+          <div class="tkids">
+            <details class="tnode layer" open>
+              <summary>
+                <span class="oid">1000</span>
+                <span class="lid">3.0 spine <em>runSpine · 458 行</em></span>
+                <span class="tm"><span class="bg fsm">⚙ 5 个</span></span>
+              </summary>
+              <div class="lbody">
+                <div class="tags"><span class="tag d">driver</span><span class="tag hot">第二重</span><span class="tag">8 mark</span><span class="tag">17 状态写</span></div>
+                <p class="duty"><strong>把姿态变成一副真正摆好的骨架。</strong>它在 <code>2.x</code> 全部叠完之后跑：<code>stepFacingAndSpine</code> 是「绝对写入 + 一次性拆分」，躯干总角在这里定稿，之后只改腰 / 胸分账 —— 所以它天然是一个独立阶段。</p>
+                <p class="duty"><small>本层与它的下游持有五个状态机：<a href="#fsm-contact">② 每只脚的身份</a>、<a href="#fsm-owners">③ 谁最后写脚的目标</a>、<a href="#fsm-owner">④ 脚的所有权仲裁</a>、<a href="#fsm-hold">⑤ 停步 hold</a>、<a href="#fsm-arm">⑦ 手臂目标表</a>。这也是「驱动层为什么重」的答案 —— 重的是仲裁，不是计算。</small></p>
+                <div class="tw">
+                  <table class="blocks">
+                    <thead><tr><th>段 / 块</th><th class="num">行</th><th>干什么</th></tr></thead>
+                    <tbody>
+                      <tr><td><span class="mono">runSpine</span></td><td class="num">22</td><td class="d">壳子：六步按序调用，自己不含逻辑</td></tr>
+                      <tr><td><span class="mono">stepFacingAndSpine</span></td><td class="num">191</td><td class="d">躯干总角定稿：朝向 → 胸偏转 → 头 → 速度体态 → <code>splitSpine</code> → 手臂回正。含 <code>2.95 facing</code> / <code>2.96 posture</code> / <code>3.0 split</code> / <code>3.1 armDrop</code> 四个 mark</td></tr>
+                      <tr><td><span class="mono">stepGripAndBlade</span></td><td class="num">110</td><td class="d">腕部滞后 → 剑身仰角反解 → 副手握持（读 <code>handModes</code> 意图）→ 抓握覆盖（<code>3.4 wrist</code> / <code>3.5 grip</code> / <code>3.55 blade</code>）</td></tr>
+                      <tr><td><span class="mono">stepFootIKPrep</span></td><td class="num">37</td><td class="d">踝复位 + 骨盆落盘 + 提交姿态缓冲（4.x 要读世界矩阵）</td></tr>
+                      <tr><td><span class="mono">footStage.run</span></td><td class="num">外部 772</td><td class="d">脚部 IK 主链：真实速度 / 转身相 / 落脚裁决 / 重心转移 / IK 解算 / 接触记录 / 抬踝 / 朝向锁（4.00~4.06）</td></tr>
+                      <tr><td><span class="mono">stepHandFloor</span></td><td class="num">54</td><td class="d">手的最低点不穿地（<code>4.9</code>）—— 必须在骨盆全部落盘之后量</td></tr>
+                      <tr><td><span class="mono">applySocketPose</span></td><td class="num">47</td><td class="d">挂点约束（<code>6.6</code>）：远程武器把朝向锁到躯干，替掉逐帧猜补偿量</td></tr>
+                      <tr><td><span class="mono">stepFrameTail</span></td><td class="num">61</td><td class="d">帧尾四件事（<code>5~6.5</code>）：平衡 / 呼吸 / 脊柱守卫 / 武器收纳。由 <code>runFrameTail</code> 单独跑，不进 <code>runSpine</code></td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p class="duty" style="margin-top:9px"><small>注意最后两行：<code>runFrameTail</code> 不在本层的展开里（所以 458 而不是 519），<code>footStage</code> 是跨文件调用（不计入展开）。也就是说 <strong>3.0 的真实工作量是 458 + 772 + 61</strong>，盘点表看到的只是它自己的那部分。</small></p>
+              </div>
+            </details>
+          </div>
+        </details>
+
+      </div>
+    </details>
+
+  </div>
+
+  <div class="note">
+    <strong>树里最重要的一个事实：9 层没有任何跨帧赋值。</strong>
+    真正带跨帧记忆的只有下盘与脚（<code>1.0</code> 的停步偏航、<code>3.0</code> 与它下游的四个）。
+    其余层是纯函数 —— 同样的输入永远得到同样的输出，关掉它不会留下痕迹。
+    这解释了为什么加一层「叠加」很便宜（<code>2.6 lean</code> 22 行、<code>2.88 balance</code> 10 行），
+    而改一次脚的所有权要过四张表。
+  </div>
+
+  <!-- ============ 2 状态机 ============ -->
+  <h2><span class="n">02</span>状态机</h2>
+  <p class="lead">七张图，每条边都是从源码的转移条件抄下来的，不是示意。虚线回边 = 回到已出现过的状态。</p>
+
+  <!-- ① 攻击段 -->
+  <div class="card fsmcard" id="fsm-attack">
+    <div class="fsmhead"><h4>① 攻击段</h4><span class="mono">combat.phase</span><span class="bg ro">Core 推进 · 表现层只读</span></div>
+    <p class="fsmloc"><code>src/core/combat.ts</code> · <code>AttackPhase</code> 在 <code>core/types-combat.ts:393</code></p>
+    <ol class="fsm">
+      <li class="st entry"><b>idle</b><span>待机 · 不攻击</span></li>
+      <li class="tr"><em>按下攻击键 → <code>startAttack()</code></em><span>非接敌时 <code>drawSec</code> 并入 windup 前段（不另起 draw 状态机，命中窗口与连击窗口因此一处都不动）</span></li>
+      <li class="st"><b>windup</b><span>蓄势 · 抽刀 + 起手</span></li>
+      <li class="tr"><em><code>phaseTimer ≥ timings.windup</code></em><span>emit <code>attack-active</code>（音效 / 命中窗口的起点）</span></li>
+      <li class="st"><b>active</b><span>挥出 · 命中判定窗口</span></li>
+      <li class="tr"><em><code>phaseTimer ≥ timings.active</code></em><span>无事件；这一段是「招式已经在打」的唯一证据</span></li>
+      <li class="st"><b>recovery</b><span>收招 · 不能再取消</span></li>
+      <li class="tr"><em><code>phaseTimer ≥ timings.recovery</code></em><span>emit <code>attack-end</code>；同时把 <code>warpDebt</code> 作废（否则 settle 期间会「抽搐式加速」）</span></li>
+      <li class="st"><b>settle</b><span>硬直 · 连接下一段</span></li>
+      <li class="tr back"><em><code>phaseTimer ≥ timings.settle</code> → idle</em><span>若 <code>queued</code>（攻击中缓冲的按键）立刻 <code>startAttack()</code> 接下一段 —— settle 的末尾就是连击窗口</span></li>
+    </ol>
+    <p class="fsmnote">
+      <b>三条容易读错的：</b>① <code>phase</code> 的值是 <code>active</code> 不是 <code>strike</code>；
+      ② 单帧可跨多段（<code>while</code> 最多 8 次），低帧率下不会漏段 —— 所以「一帧里走过两个状态」是正常现象；
+      ③ 卡肉不冻结：按 <code>animRate</code> 把 <code>dt</code> 缩到 5%，画面仍在极慢地动。
+    </p>
+  </div>
+
+  <!-- ② 每只脚 -->
+  <div class="card fsmcard" id="fsm-contact">
+    <div class="fsmhead"><h4>② 每只脚的身份</h4><span class="mono">FootContact.phase</span><span class="bg fsm">⚙ 驱动层推进</span></div>
+    <p class="fsmloc"><code>src/presentation/rig/foot-contact.ts:74</code> · 左右各一份，<strong>非法边拒绝并计数</strong>（<code>rejected</code> 恒 0 才是对的）</p>
+    <ol class="fsm">
+      <li class="st entry"><b>plant</b><span>踩住 · 世界锚点不动</span></li>
+      <li class="tr"><em><code>atkW ≥ 0.01</code> → slide</em><span>进入挥击：放弃水平锚定，target = 本帧 FK</span></li>
+      <li class="tr"><em><code>stepping</code> → shuffle</em><span>主动换位（收步 / 起步跨步）</span></li>
+      <li class="tr"><em>相位切进摆动 → swing</em><span>正常步态</span></li>
+      <li class="st"><b>swing</b><span>空中 · 正常摆动弧</span></li>
+      <li class="tr back"><em>落地 → plant</em><span>相位回到支撑相</span></li>
+      <li class="st"><b>shuffle</b><span>换位 · 短弧到新落点</span></li>
+      <li class="tr back"><em>跨步走完 → plant</em><span></span></li>
+      <li class="st bad"><b>slide</b><span>攻击期滑行 · 脚随身体走</span></li>
+      <li class="tr back"><em><code>atkW</code> 回落 → plant</em><span>挥击结束，重新接管世界锚点</span></li>
+    </ol>
+    <div class="tw" style="margin-top:12px">
+      <table class="legal">
+        <thead><tr><th>from \ to</th><th>plant</th><th>swing</th><th>shuffle</th><th>slide</th></tr></thead>
+        <tbody>
+          <tr><td><span class="mono">plant</span></td><td class="yes">✓</td><td class="yes">✓</td><td class="yes">✓</td><td class="yes">✓</td></tr>
+          <tr><td><span class="mono">swing</span></td><td class="yes">✓</td><td class="yes">✓</td><td class="no">—</td><td class="yes">✓</td></tr>
+          <tr><td><span class="mono">shuffle</span></td><td class="yes">✓</td><td class="no">—</td><td class="yes">✓</td><td class="yes">✓</td></tr>
+          <tr><td><span class="mono">slide</span></td><td class="yes">✓</td><td class="yes">✓</td><td class="yes">✓</td><td class="yes">✓</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="fsmnote">
+      <b>两个空格是有代价的：</b><code>swing ↔ shuffle</code> 互不合法。摆动是相位驱动的连续弧线、跨步是主动换位，
+      中途互换会让弧线断成两截 —— 这正是 v9s.304「同一只脚反复往前探」的机制。
+      非法边不是静默忽略：<code>stepFootContact</code> 会保留旧 <code>phase</code> 并 <code>rejected += 1</code>，
+      因为调用方要拿「实际生效的身份」去算目标，拿新身份会错位。
+    </p>
+  </div>
+
+  <!-- ③ 写入权 -->
+  <div class="card fsmcard" id="fsm-owners">
+    <div class="fsmhead"><h4>③ 谁最后写脚的目标</h4><span class="mono">FootContact.owner</span><span class="bg fsm">⚙ 覆盖栈</span></div>
+    <p class="fsmloc"><code>src/presentation/rig/foot-contact.ts:85</code> · 不是状态迁移，是<strong>每帧重算的一次覆盖</strong>：从基底往上叠，后执行的覆盖先执行的</p>
+    <ol class="fsm">
+      <li class="st"><b>plant / swing</b><span>基底 · 永远先跑（支撑算式 / 摆动算式）</span></li>
+      <li class="tr"><em>+ <code>settleU &gt; 0</code> → settle</em><span>停稳收步：抬脚换位到一前一后（每只脚最多一次，0.22s）</span></li>
+      <li class="tr"><em>+ <code>armed &amp;&amp; !stopped &amp;&amp; !stepping &amp;&amp; atkW&lt;0.01</code> → armed</em><span>武装过渡：收步结束、脚还没落地，target 渐变回 FK</span></li>
+      <li class="tr"><em>+ <code>stepOut</code> → step</em><span>起步跨步：固定半步。覆盖 settle / armed</span></li>
+      <li class="tr"><em>+ <code>atkW ≥ 0.01</code> → slide</em><span>攻击期滑行：<strong>覆盖前面所有分支</strong></span></li>
+    </ol>
+    <p class="fsmnote">
+      <b>为什么 <code>armed</code> 要压制 <code>stopped</code>：</b>停步接管（<code>hold</code>）还在时，脚该钉住；
+      只有 hold 释放后才允许「武装」渐回 FK。<code>stopped</code> 这个输入存在的唯一理由就是压住 <code>armed</code>。
+      <br><b>为什么攻击是 <code>slide</code> 不是「钉住 + 迈步」：</b>攻击的腿是合成跨步姿态，按动作进度摆腿、与身体位移没有因果关系。
+      任何「钉在世界一点」的目标，在身体冲出去的帧上都只能靠拉直膝盖去够 —— 那是用户读作「腿被拽长了一下」的东西。
+    </p>
+  </div>
+
+  <!-- ④ 脚的所有权 -->
+  <div class="card fsmcard" id="fsm-owner">
+    <div class="fsmhead"><h4>④ 脚的所有权仲裁</h4><span class="mono">FootOwner</span><span class="bg fsm">⚙ 每帧一次裁决</span></div>
+    <p class="fsmloc"><code>src/presentation/rig/foot-owner.ts</code> · 两方申报 <code>{by, wants, reason}</code>，数值大者赢，平手先到先得</p>
+    <ol class="fsm">
+      <li class="st"><b>none</b><span>没人接管 · 脚跟着 FK 走</span></li>
+      <li class="tr"><em>plant 申报 <code>wants</code>（优先级 10）</em><span>落脚规划：把脚钉在锚点上别动</span></li>
+      <li class="st"><b>plant</b><span>落点 / 权重 / IK 参数全部只读它</span></li>
+      <li class="tr"><em>turn 申报（优先级 20）→ 压过 plant</em><span>站桩转身：脚必须离开旧锚点重新落位</span></li>
+      <li class="st"><b>turn</b><span>转身接管 · 与 plant 同帧竞争时记 <code>contested</code></span></li>
+    </ol>
+    <p class="fsmnote">
+      <b>这不是时间上的先后，是同一帧内的优先级。</b>两方同时申报是<strong>会真实发生</strong>的
+      （减速到 0 的那几帧：<code>turn-feet</code> 刚够到速度上限、<code>plant</code> 还挂着上一帧的接管），
+      这个时刻记 <code>contested</code>，值得进诊断计数。
+      <br><b><code>turn &gt; plant</code> 是物理问题不是风格问题。</b>若 plant 赢，脚被钉在旧锚点上、身体已经转过去 —— 腿被拧着，
+      这正是 v9s.167「停步后脚被锁住」。这条以前靠 <code>tfActive ? … : …</code> 的三元顺序隐式表达，
+      现在是 <code>FOOT_PRIORITY</code> 里一个可以断言的数。
+    </p>
+  </div>
+
+  <!-- ⑤ hold -->
+  <div class="card fsmcard" id="fsm-hold">
+    <div class="fsmhead"><h4>⑤ 停步 hold</h4><span class="mono">foot-plant · hold</span><span class="bg fsm">⚙ 跨帧 · 唯一一处「互相试探」</span></div>
+    <p class="fsmloc"><code>src/presentation/foot-plant.ts:465</code> · 一个布尔 + 两个伴随量：<code>yielded</code>、<code>settleDir</code>（锁存）</p>
+    <ol class="fsm">
+      <li class="st entry"><b>hold = false</b><span>脚跟着 FK / 步态走</span></li>
+      <li class="tr"><em><code>inStop</code>（停步注册连续 ≥ 3 帧）</em><span>满速巡航的速度波动碰不到这个判据</span></li>
+      <li class="st"><b>hold = true</b><span>脚钉在原地 · 不让 FK 搓脚</span></li>
+      <li class="tr back"><em><code>sp &gt; 0.3</code> 重新走起来 → false</em><span>同时把 <code>settleDir</code> 归零 —— 下一次停稳要按<b>那时的</b>面向重新锁存</span></li>
+      <li class="tr"><em><code>yieldTurn</code> 转身要接管 → false + <code>yielded = true</code></em><span>只让位、不重建状态</span></li>
+      <li class="st"><b>yielded</b><span>转身中 · hold 已释放，脚由 turn 接管</span></li>
+      <li class="tr back"><em><code>sp &lt; 0.08</code> 转身结束 → hold = true</em><span>重定 <code>settleDir = (sin gaitYaw, cos gaitYaw)</code> —— 用转身前的旧方向摆站姿，两脚会沿一个早就不对的方向分开，读作「站歪了」</span></li>
+    </ol>
+    <p class="fsmnote">
+      <b><code>hold = true</code> 之后那三条是并列的出边，按代码顺序执行、后面的覆盖前面的。</b>
+      所以同帧既 <code>inStop</code> 又 <code>sp &gt; 0.3</code> 时，最终是 <code>false</code> ——
+      这不是 bug，是「刚停下又立刻起步」该有的结果。
+      <br><b>释放那一刻有副作用：</b><code>stopPrev &amp;&amp; !stopping</code> 时两只脚同时 <code>armed = true</code>；
+      若「真的站定过」（<code>hold &amp;&amp; sp &lt; 0.08</code>）才开 <code>stepWin = 0.5</code> 的起步跨步窗。
+      <br><b>为什么这一半不并进 ④：</b><code>hold</code> 是跨帧状态，事后撤销会污染 <code>settleDir</code> ——
+      先把 hold 置真再回滚，方向已经锁存了。所以它保留为「turn 已裁决接管，请释放 hold」的单向信号，一个布尔、同源。
+    </p>
+  </div>
+
+  <!-- ⑥ stopYawPhase -->
+  <div class="card fsmcard" id="fsm-yaw">
+    <div class="fsmhead"><h4>⑥ 停步偏航消化</h4><span class="mono">stopYawPhase</span><span class="bg fsm">⚙ 三态</span></div>
+    <p class="fsmloc"><code>src/presentation/anim/locomotion-stop.ts:60</code> · 推进在 <code>lower-stage.ts</code> 的 <code>stepStopYawDigest</code></p>
+    <ol class="fsm">
+      <li class="st entry"><b>none</b><span>常规平滑 · 不消化</span></li>
+      <li class="tr"><em><code>inStop</code></em><span>进入停步收相</span></li>
+      <li class="st"><b>blend</b><span>按 <code>stopYawFade(progress)</code> 把下盘偏转压向 0</span></li>
+      <li class="tr"><em>收相结束 且（<code>drain ≥ 1</code> 或 <code>inStop</code> 模式 或 被 resume）</em><span><code>yawFade = 0</code>，进入消化完毕</span></li>
+      <li class="st"><b>settled</b><span>静止时精确归零</span></li>
+      <li class="tr back"><em>重新加速 且 <code>lastGateResume</code> → none</em><span>交还常规平滑（低速巡航不走收相，不会误伤）</span></li>
+    </ol>
+    <p class="fsmnote">
+      <b>「缩的是偏转目标，不是 <code>hipYaw</code> 本身」：</b><code>latRatio</code> 是方向比值，减速时目标仍保持停步前的偏转；
+      直接覆盖 <code>hipYaw</code>，下一帧就会被常规平滑拉回去，尾巴照样抽一下。
+      <br><b><code>settled</code> 里 <code>yawFade</code> 不是恒 0：</b>它跟 <code>speed / (stopEnterRatio × moveSpeed)</code> 回弹，
+      既留了恢复侧移偏转的通道，也避免「下一次收相第一帧仍是 0、第二帧跳回 1」的抖动。
+    </p>
+  </div>
+
+  <!-- ⑦ 手臂目标表 -->
+  <div class="card fsmcard" id="fsm-arm">
+    <div class="fsmhead"><h4>⑦ 手臂目标表</h4><span class="mono">ARM_PRIO · solveArmTargets</span><span class="bg fsm">⚙ 每臂每帧求一次</span></div>
+    <p class="fsmloc"><code>src/presentation/arm-grip.ts</code> · 三套 IK 不再是「谁写在下面谁覆盖」，而是三张 spec 按优先级折叠</p>
+    <ol class="fsm">
+      <li class="st"><b>grip</b><span>优先级 10 · 副手握持（权重 = 握多紧，由 <code>handModes</code> 决定要不要）</span></li>
+      <li class="tr"><em>grab 申报 <code>replacesLower</code></em><span>拔刀抓握是<b>替代</b>关系：同 limb 更低优先级项按 <code>1 − w</code> 打折</span></li>
+      <li class="st"><b>grab</b><span>优先级 20 · 抓握覆盖</span></li>
+      <li class="tr"><em>floor 不申报（<code>alwaysStretch</code>）</em><span>手地支撑是<b>叠加约束</b>，只修正手的最低点</span></li>
+      <li class="st"><b>floor</b><span>优先级 30 · 手不穿地</span></li>
+    </ol>
+    <p class="fsmnote">
+      <b>只有「替代」才声明让位。</b>若 <code>floor</code> 也参与折算，把握持权重折到 0 —— 而
+      <code>solveArmReach</code> 在 <code>w = 0</code> 时仍然写骨长（<code>alwaysStretch</code> 在覆盖上一层拉伸），
+      跑一遍等于「手臂被打回原长又弹回来」。测试里有一条专门盯这个。
+      <br><b>「被折到 0」= 整条不跑</b>，不是「安静地跳过」：跳过判据带 <code>_folded</code>，
+      因为「自身权重本来就小」归调用方管（它用 <code>1e-3</code> 决定交不交 spec）。
+    </p>
+  </div>
+
+  <div class="note">
+    <strong>读这七张图的方法：先看「谁推进」，再看「谁读」。</strong>
+    ① 由 Core 推进、表现层只读；②③④⑤ 都在驱动层与它的下游，每帧重算；
+    ⑥ 由 <code>1.0 lower</code> 自持；⑦ 是每帧一次的仲裁，没有跨帧记忆。
+    「谁推进」决定改一个条件的爆炸半径 —— 在 ① 里改阈值只影响动作时长，在 ④ 里改优先级会同时改变落点、权重和 IK 参数。
+  </div>
+
+  <!-- ============ 3 执行顺序 ============ -->
+  <h2><span class="n">03</span>执行顺序</h2>
+  <p class="lead">顺序即依赖：<code>needs</code> 声明相邻层，<code>order</code> 决定实际调用次序。</p>
+
+  <div class="tw">
+    <table class="kv">
+      <thead>
+        <tr>
+          <th class="num">order</th><th>层 id</th><th>phase</th><th>kind</th>
+          <th class="num">展开</th><th class="num">mark</th><th class="num">状态写</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr class="pd"><td class="num">0</td><td><span class="mono">base</span></td><td>driver</td><td class="d">—</td><td class="num">31</td><td class="num">1</td><td class="num">5</td></tr>
+        <tr class="pa"><td class="num">100</td><td><span class="mono">1.0 lower</span></td><td>anim</td><td class="d">locomotion</td><td class="num">509</td><td class="num">4</td><td class="num">19</td></tr>
+        <tr class="pa"><td class="num">110</td><td><span class="mono">1.1 stance</span></td><td>anim</td><td class="d">locomotion</td><td class="num">34</td><td class="num">1</td><td class="num">0</td></tr>
+        <tr class="pa"><td class="num">120</td><td><span class="mono">2.0 combat</span></td><td>anim</td><td class="d">action</td><td class="num">220</td><td class="num">1</td><td class="num">2</td></tr>
+        <tr class="pa"><td class="num">130</td><td><span class="mono">2.05 channel</span></td><td>anim</td><td class="d">action</td><td class="num">21</td><td class="num">1</td><td class="num">0</td></tr>
+        <tr class="pa"><td class="num">140</td><td><span class="mono">2.06 link</span></td><td>anim</td><td class="d">action</td><td class="num">35</td><td class="num">1</td><td class="num">0</td></tr>
+        <tr class="pa"><td class="num">160</td><td><span class="mono">2.5 hurt</span></td><td>anim</td><td class="d">overlay</td><td class="num">54</td><td class="num">1</td><td class="num">0</td></tr>
+        <tr class="pa"><td class="num">200</td><td><span class="mono">2.6 lean</span></td><td>anim</td><td class="d">overlay</td><td class="num">22</td><td class="num">1</td><td class="num">0</td></tr>
+        <tr class="pa"><td class="num">210</td><td><span class="mono">2.7 land</span></td><td>anim</td><td class="d">overlay</td><td class="num">24</td><td class="num">1</td><td class="num">0</td></tr>
+        <tr class="pa"><td class="num">220</td><td><span class="mono">2.8 step</span></td><td>anim</td><td class="d">action</td><td class="num">20</td><td class="num">1</td><td class="num">0</td></tr>
+        <tr class="pd"><td class="num">230</td><td><span class="mono">2.82 heel-toe</span></td><td>driver</td><td class="d">—</td><td class="num">20</td><td class="num">1</td><td class="num">0</td></tr>
+        <tr class="pd"><td class="num">240</td><td><span class="mono">2.85 shoulder</span></td><td>driver</td><td class="d">—</td><td class="num">7</td><td class="num">1</td><td class="num">1</td></tr>
+        <tr class="pd"><td class="num">250</td><td><span class="mono">2.88 balance</span></td><td>driver</td><td class="d">—</td><td class="num">10</td><td class="num">1</td><td class="num">0</td></tr>
+        <tr class="pd"><td class="num">260</td><td><span class="mono">2.9 stretch</span></td><td>driver</td><td class="d">—</td><td class="num">27</td><td class="num">1</td><td class="num">1</td></tr>
+        <tr class="pd"><td class="num">1000</td><td><span class="mono">3.0 spine</span></td><td>driver</td><td class="d">—</td><td class="num">458</td><td class="num">8</td><td class="num">17</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p style="font-size:11.5px;color:var(--dim2);margin-top:8px">
+    「展开」= 入口自身行数 + 同文件一层的子函数行数；「状态写」= <code>xxxS.field =</code> 形状的跨帧赋值数，是唯一搬不走的东西。
+  </p>
+
+  <div class="note">
+    <strong>层表之外还有一段：帧尾 5~6.5。</strong>
+    <code>3.0 spine</code> 返回 <code>runFrameTail</code> 而不是自己调它 ——
+    因为帧尾（平衡 / 呼吸 / 脊柱守卫 / 武器收纳）必须排在 <code>4.x</code> 脚部 IK 落盘之后，
+    而脚部 IK 是在 <code>runSpine</code> 中间通过 <code>footStage.run()</code> 跑掉的。
+    组合根把这四件事作为 <code>callFrameTail</code> 回调交给 <code>footStage</code>，在 4.06 之后绕回来。
+  </div>
+
+  <!-- ============ 4 复杂度 ============ -->
+  <h2><span class="n">04</span>复杂度分布</h2>
+  <p class="lead">按展开行数排序。这张图必须带 <code>phase</code> 读，否则结论会反过来。</p>
+
+  <div class="bars">
+    <div class="bar-row"><span class="bl">1.0 lower</span><span class="bt"><i class="a" style="width:100%%"></i></span><span class="bv">618</span></div>
+    <div class="bar-row"><span class="bl">3.0 spine</span><span class="bt"><i class="d" style="width:78.2%%"></i></span><span class="bv">483</span></div>
+    <div class="bar-row"><span class="bl">2.0 combat</span><span class="bt"><i class="a" style="width:35.6%%"></i></span><span class="bv">220</span></div>
+    <div class="bar-row"><span class="bl">2.5 hurt</span><span class="bt"><i class="a" style="width:8.7%%"></i></span><span class="bv">54</span></div>
+    <div class="bar-row"><span class="bl">2.06 link</span><span class="bt"><i class="a" style="width:5.7%%"></i></span><span class="bv">35</span></div>
+    <div class="bar-row"><span class="bl">1.1 stance</span><span class="bt"><i class="a" style="width:5.5%%"></i></span><span class="bv">34</span></div>
+    <div class="bar-row"><span class="bl">base</span><span class="bt"><i class="d" style="width:5.0%%"></i></span><span class="bv">31</span></div>
+    <div class="bar-row"><span class="bl">2.9 stretch</span><span class="bt"><i class="d" style="width:4.4%%"></i></span><span class="bv">27</span></div>
+    <div class="bar-row"><span class="bl">2.7 land</span><span class="bt"><i class="a" style="width:3.9%%"></i></span><span class="bv">24</span></div>
+    <div class="bar-row"><span class="bl">2.6 lean</span><span class="bt"><i class="a" style="width:3.6%%"></i></span><span class="bv">22</span></div>
+    <div class="bar-row"><span class="bl">2.05 channel</span><span class="bt"><i class="a" style="width:3.4%%"></i></span><span class="bv">21</span></div>
+    <div class="bar-row"><span class="bl">2.8·2.82</span><span class="bt"><i class="a" style="width:3.2%%"></i></span><span class="bv">20</span></div>
+    <div class="bar-row"><span class="bl">2.88 balance</span><span class="bt"><i class="d" style="width:1.6%%"></i></span><span class="bv">10</span></div>
+    <div class="bar-row"><span class="bl">2.85 shoulder</span><span class="bt"><i class="d" style="width:1.1%%"></i></span><span class="bv">7</span></div>
+  </div>
+  <div class="legend" style="margin-top:2px">
+    <span><i class="dot a"></i>语义层（写 <code>framePose</code>）</span>
+    <span><i class="dot d"></i>驱动层（写 <code>bone.rotation</code>）</span>
+  </div>
+
+  <div class="card">
+    <h4>79% 的重量在三个块，其中一块是驱动</h4>
+    <p><code>1.0 lower</code> 618 + <code>3.0 spine</code> 483 + <code>2.0 combat</code> 220 = 1321 / 1626。</p>
+    <p><strong>但三块的性质完全不同：</strong></p>
+    <p>· <code>3.0 spine</code> 的 483 里没有一句是「动作」—— 脊柱拆分 / 握持 / 足 IK / 手地 / 挂点。拆成五个文件也只是换个地方放，行数不会少。<strong>这层重是在干活，不是欠债。</strong></p>
+    <p>· <code>1.0 lower</code> 的 618 里大部分是九个具名 <code>step*</code> 子函数，每个都有入参表和一句话职责。它是下盘调度器，不是「还没拆的大杂烩」—— v0.9.326~344 已经从这里拆走了十层。</p>
+    <p>· <code>2.0 combat</code> 的 220 含剪辑回放与六种武器的分派，是正当体量。</p>
+  </div>
+
+  <div class="note">
+    <strong>两列口径不同，不要相加。</strong>
+    「展开」是脚本口径：入口 + <strong>同文件一层</strong>子函数，递归一层、去重。
+    卡片里「内部块 · 行」是各函数<strong>自身</strong>行数，含它自己调用的更深层 ——
+    所以 <code>2.0 combat</code> 的块加起来会大于 220，而 <code>3.0 spine</code> 的加起来会小于 458（<code>stepFrameTail</code> 不在展开链上）。
+  </div>
+
+  <h3>还剩哪些值得再拆</h3>
+  <p class="lead">不是「把层切小」，是层内部的三个函数。</p>
+  <div class="tw">
+    <table class="blocks">
+      <thead><tr><th>位置</th><th class="num">行</th><th>为什么它重</th></tr></thead>
+      <tbody>
+        <tr><td><span class="mono">1.0 · stepLowerOffsets</span></td><td class="num">102</td><td class="d">一笔一笔摊四类位移（惯性 / 驼背 / 体态 / 停步），每笔都要留 IK 残差</td></tr>
+        <tr><td><span class="mono">1.0 · stepStopInertia</span></td><td class="num">87</td><td class="d">停步惯性是一段三段式的时序（踩出 / 前移 / 收回），带自己的窗口状态</td></tr>
+        <tr><td><span class="mono">1.0 · stepStopYawDigest</span></td><td class="num">71</td><td class="d">残留偏航消化：限幅 + 步长 + 与转身膝偏的耦合</td></tr>
+        <tr><td><span class="mono">3.0 · stepFacingAndSpine</span></td><td class="num">191</td><td class="d">四个 mark 挤在一个函数里（朝向 / 体态 / 拆分 / 手臂回正），是最大的单点</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- ============ 5 状态标注 ============ -->
+  <h2><span class="n">05</span>状态标注</h2>
+  <p class="lead">代码能出闭包，状态不能。这是「谁跨帧、归谁」的清单。</p>
+
+  <div class="tw">
+    <table class="blocks">
+      <thead><tr><th>状态对象</th><th>性质</th><th>谁写 / 谁读</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><span class="mono">FrameBoard</span><br><span style="font-size:11.5px;color:var(--dim2)">anim/frame-board.ts</span></td>
+          <td class="d"><strong>本帧事实</strong><br>不是跨帧状态</td>
+          <td class="d">每字段<strong>唯一生产者</strong>，注释里写明是哪一层；消费者只读。放的是 <code>drive</code> / <code>attacking</code> / <code>plantPhase</code> / <code>ikBase</code> / <code>torsoPitchForBlade</code>。以前是 20 个靠解构顺序传递的局部量。</td>
+        </tr>
+        <tr>
+          <td><span class="mono">LowerGlobals</span><br><span style="font-size:11.5px;color:var(--dim2)">rig/lower-motion.ts</span></td>
+          <td class="d">下盘跨帧</td>
+          <td class="d">髋偏航 / 蹲伏平滑 / 惯性脉冲 / 停步窗口…由 <code>1.0 lower</code> 自持。v0.9.339 对象化之后才过得了文件边界。</td>
+        </tr>
+        <tr>
+          <td><span class="mono">CombatStageState</span><br><span style="font-size:11.5px;color:var(--dim2)">rig/combat-state.ts</span></td>
+          <td class="d">私有 + 借用</td>
+          <td class="d">私有：<code>stepZ</code> / <code>stepX</code> / <code>stepDip</code>、攻击基准快照、弓的撒放过渡。借用：<code>swingS</code>（2.85 与调试也读）、<code>handS</code>、<code>weaponS</code>、<code>gaitAsmS</code> —— 走 deps 引用。</td>
+        </tr>
+        <tr>
+          <td><span class="mono">SpineState</span><br><span style="font-size:11.5px;color:var(--dim2)">rig/spine-state.ts</span></td>
+          <td class="d"><strong>三角色共享</strong></td>
+          <td class="d"><code>2.x</code> 写、<code>3.x</code> 定稿、帧尾读数读 —— 三个角色都不是它的私产，所以它是 deps 而不是内部字段。</td>
+        </tr>
+        <tr>
+          <td><span class="mono">OverlayState</span><br><span style="font-size:11.5px;color:var(--dim2)">rig/overlay-stage.ts</span></td>
+          <td class="d">两量</td>
+          <td class="d"><code>impactPulse</code> / <code>stretch</code>。每帧<strong>整体赋值</strong>，所以传引用会读到上一帧那份 —— <code>startWin</code> 踩过的同一个坑。</td>
+        </tr>
+        <tr>
+          <td><span class="mono">PelvisAccum</span><br><span style="font-size:11.5px;color:var(--dim2)">rig/apply.ts</span></td>
+          <td class="d">累加器 + 账本</td>
+          <td class="d"><code>hips</code> / <code>lower</code> / <code>sunk</code>。<strong>唯一入口 <code>addPelvisY()</code></strong>，负值同时记进 <code>sunk</code>，供 <code>pelvisDropBudget()</code> 算足 IK 的下沉额度。<code>hips</code> 就是 <code>framePose.joints[hips].p</code> 的别名。</td>
+        </tr>
+        <tr>
+          <td><span class="mono">FootContactState</span><br><span style="font-size:11.5px;color:var(--dim2)">rig/foot-contact.ts</span></td>
+          <td class="d">每只脚一份</td>
+          <td class="d"><code>phase</code> + <code>rejected</code>。唯一一个有「非法边」概念的状态机：不在 <code>LEGAL</code> 表里的转移被拒并计数。</td>
+        </tr>
+        <tr>
+          <td><span class="mono">footStage.state</span><br><span style="font-size:11.5px;color:var(--dim2)">rig/foot-stage.ts</span></td>
+          <td class="d">读数快照</td>
+          <td class="d"><code>lastIK</code> / <code>lastFootDbg</code> / <code>lastPlantW</code> / <code>lastPlantSlip</code>… 只给诊断与对拍，不参与求解。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="note">
+    <strong>一条判据：字段有没有第二个写者。</strong>
+    帧板的规矩是「每个字段唯一生产者」。如果某一帧里有两处写同一个字段，说明那段逻辑<strong>还没搬完</strong> —— 先别加字段，先把第二处写者收成一个层。
+  </div>
+
+  <!-- ============ 6 不变式 ============ -->
+  <h2><span class="n">06</span>顺序不变式</h2>
+  <p class="lead">这几条不是风格，是改了就出可见 bug 的硬约束。</p>
+
+  <div class="warn">
+    <strong>① 写骨盆位移的段必须排在 <code>blendCombatPose</code> 之前。</strong>
+    <code>pelvisAccum.hips</code> 是 <code>framePose.joints[hips].p</code> 的别名，混合按权重掺它。
+    v0.9.336 实测：把跨步挪到 blend 之后，132 帧漂。守卫在 <code>tests/combat-pelvis-order.test.ts</code>。
+  </div>
+
+  <div class="warn">
+    <strong>② 沉骨盆只能走 <code>addPelvisY()</code>。</strong>
+    裸写 <code>hips.y -=</code> 不会记账，足 IK 的下沉预算就看不见这笔 ——
+    v0.9.343 修的就是这个：第一版读总水位 <code>hips.y</code>，把步态起伏也算成「已沉」，行走时预算静默失效。
+  </div>
+
+  <div class="warn">
+    <strong>③ <code>2.9 stretch</code> 必须在足部 IK 之前。</strong>
+    形变改的是骨骼长度，IK 读的是形变后的 <code>footTip</code> 世界坐标。反过来会让脚尖离地几毫米。
+  </div>
+
+  <div class="warn">
+    <strong>④ 帧尾 <code>5~6.5</code> 必须在 <code>4.x</code> 之后。</strong>
+    骨盆有三次落盘（1.2 / 3.55 / 4.03）。在 4.9 之前量手，量到的不是这一帧真正画出去的那只手 —— 实测蛙人差 15cm。
+  </div>
+
+  <div class="warn">
+    <strong>⑤ 手臂 IK 只走 <code>solveArmTargets</code> 这一张表。</strong>
+    副手握持 / 拔刀抓握 / 手地支撑各交一条 <code>ArmTargetSpec</code>，按 <code>ARM_PRIO</code>（10 / 20 / 30）解 ——
+    「谁后解谁覆盖」是声明的优先级，不再是两行代码的缩进顺序。表外直接调 <code>solveArmReach</code>
+    会被 <code>tests/arm-target-table.test.ts</code> 扫出来（v0.9.349）。<br>
+    <strong>让位也在表里</strong>（v0.9.351）：抓握声明 <code>replacesLower</code>，握持只说「握多紧」——
+    <code>1 − grabW</code> 那个减法不再由调用方做，<code>3.5</code> 段从此不知道另一套 IK 存在。
+  </div>
+
+  <div class="card tight">
+    <h4>另外两条软约束</h4>
+    <p>· 动画层<strong>不直接写材质</strong>：受击闪光 / 模式染色走 <code>rig/material-fx</code> 的权重输入（<code>apply({hurt, tint})</code>），假人与主角共用同一个桥。</p>
+    <p>· 任何 pose 类抽成 <strong>clip</strong>，不硬编码 pose。作者写关键帧、运行时按时间轴采样。</p>
+  </div>
+
+  <!-- ============ 7 待改造 ============ -->
+  <h2><span class="n">07</span>待改造台账</h2>
+  <p class="lead">2026-11-19 重新量过一遍。<b style="color:#fff">四条旧账早就还了（或口径不对）、A6 修掉、F2 删掉</b> —— 所以先给修正，再给剩项。
+  末尾那几条<strong>不做</strong>是裁决，不是遗漏：每一条都写了「为什么不该做」，免得下一轮又有人从零讨论一遍。</p>
+
+  <div class="card">
+    <h4>先修正四条漂掉的账</h4>
+    <p><strong>· <code>pose.commit()</code>「12 处散在 18 段」已经清完了。</strong>现在全 <code>src</code> 只剩 11 处，其中 9 处是注释与接口文档；
+    真正的落盘只在 <code>rig/driver.ts</code> 的 <code>commit(ctx)</code>：<code>buffer.commit()</code> → 次级解算 → 若有次级再 commit 一次。
+    帧内的 <code>mark → commitPose</code> 不是残留，是驱动层的<strong>内部刷新</strong> —— 下游层（<code>3.55 blade</code> / <code>3.4 wrist</code>）要读手臂角，
+    不刷新就读到帧初姿态，实测刀身差 10°。</p>
+    <p><strong>· 阶段 4「30 处 <code>rotation.+=</code>」里的 16 处</strong>全在假人 <code>dummy-rig.ts</code> ——
+    但逐条看下来<strong>它们不是债</strong>，是「同一条语义落在精度不同的骨架上」：16 处全部对应主角的 <code>2.6 lean</code> /
+    <code>2.5 hurt</code> / <code>2.96 posture</code> / <code>1.2 gait</code> 四层，值也都来自同一批解算器
+    （<code>solveInertiaPose</code> / <code>solveHurtPose</code> / 体态配置 / <code>solveGait</code>）。
+    主角要先写进 <code>framePose.joints[J.x]</code> 再由 <code>applyPose</code> 落到骨骼，假人直接落 —— 中间那层语义槽对它是<strong>纯开销</strong>：
+    语义槽买的是「多来源混合 / 撤销 / 按层调权」，而假人每一格都只有一个来源、无权重、无撤销。
+    所以验收线不是「假人归零」，是<strong>「假人不必归零」</strong>。</p>
+    <p><strong>· C2「弓面补偿」已经清了，不是待办。</strong>v0.9.335 的 <code>weapon-socket.ts</code> 用四元数反解
+    <code>hand⁻¹ ⊗ target</code>，替掉的那一行 <code>-(shR.x + elR.x)</code> 现在只出现在注释里当反面教材。
+    帐目没更新是因为那张台账停在「3.0 搬出组合根」之前。</p>
+    <p><strong>· F1「fx 是绝对量、有意不打折」说得太轻。</strong>真实情况是<strong>两条路径口径不一致</strong>：
+    <code>composeLayer</code>（纯函数合成）按层权重混 <code>fx.flash</code>；而层运行器走 <code>pose-buffer</code> 的
+    <code>snapshot / blendFromSnapshot</code>，混的是骨骼 —— <code>fx</code> 不在骨骼里，所以
+    <code>setLayerWeight('2.5 hurt', 0.5)</code> <strong>不会</strong>让闪白减半。要接上权重，前提是让 buffer 看见 <code>framePose</code>。</p>
+  </div>
+
+  <div class="tw">
+    <table class="blocks ledger">
+      <thead><tr><th>项</th><th class="num">位置</th><th>状态与障碍</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><span class="mono">A9</span><br>落脚锚定<br><small style="color:var(--dim2)">（「拉腿」的唯一源头）</small></td>
+          <td class="num">foot-plant<br>rig-ik 2.5</td>
+          <td class="d"><strong>v0.9.377 试过直接停用，不可行。</strong>把 <code>footTargets</code> 只留给转身之后实测：
+          贴地脚单帧 52mm（原 &lt;45）、转身交还那一帧脚瞬移 <b>294mm</b>、停步 release 帧<b>双脚同时离地 77mm</b>。
+          另一条路（删 3.4 沉髋）同样不成立 —— 3.4 在待机时每帧都在把髋压到 <b>0.98 × 腿长</b>，
+          那是「站姿屈膝」的实际提供者，删掉后站姿变直棍、脚陷地 <b>46mm</b>。
+          <strong>结论：要重构而不是删</strong> —— 锚定、沉髋、可达收缩三层是同一条因果链，
+          得先定「脚目标算世界还是下盘局部」这一条，再一起换掉。</td>
+        </tr>
+        <tr>
+          <td><span class="mono">A3</span><br>IK 三变体</td>
+          <td class="num">lower-stage.ts:608<br>stepLowerOffsets</td>
+          <td class="d">动画层每帧造三份 <code>ikCfg</code>（转身 <code>w=0</code> / 停步 <code>w=1</code> / 全局），注释写着「否则会留下 10% 钉地残差」。<strong>未清</strong> —— 要等驱动层能自己判「脚目标这一帧变没变」，而那要先把脚目标变成语义通道。</td>
+        </tr>
+        <tr>
+          <td><span class="mono">A7</span><br>hold 让位</td>
+          <td class="num">foot-plant<br>yieldTurn</td>
+          <td class="d">落点 / 权重 / IK 参数三处已收成 <code>footOwner</code>（v0.9.282，优先级表 + 诊断 + 守卫）。<strong>一半</strong>：<code>hold</code> 是跨帧状态机，事后撤销会污染 <code>settleDir</code>（见 <a href="#fsm-hold">⑤</a>）。</td>
+        </tr>
+        <tr>
+          <td><span class="mono">F1</span><br>fx 权重路径不一致</td>
+          <td class="num">anim/pose.ts:605<br>+ pose-buffer</td>
+          <td class="d">纯函数路径按层权重混 <code>fx.flash</code>，运行器路径（<code>pose-buffer</code> 混骨骼）不混 —— <code>setLayerWeight('2.5 hurt', 0.5)</code> 不会让闪白减半。<strong>未清</strong>，前提是让 buffer 看见 <code>framePose</code>；注释已写明，测试里没有。</td>
+        </tr>
+        <tr>
+          <td><span class="mono">G1</span><br>假人换向融合<br><small style="color:var(--dim2)">（层表那半已裁决不做）</small></td>
+          <td class="num">dummy-rig.ts<br>换向符号</td>
+          <td class="d"><strong>可选，有代价</strong>：停步收相已接共享状态机（v0.9.354），换向符号仍是手写的 <code>slewDirSign</code>。接 <code>stepTurnBlend</code> 会带上 <code>dirSignDebounce</code>（配置 0.1s）那层去抖 —— 假人的换向会比现在慢 0.1s。<strong>那是行为变更，不是复用</strong>，要接得单独对拍一轮。</td>
+        </tr>
+        <tr>
+          <td><span class="mono">B1~B3</span><br>胡子胶囊化</td>
+          <td class="num">beard.ts</td>
+          <td class="d"><strong>用户搁置</strong>：五个常数绑死一副骨架，避让只看手的位置（看不见小臂与武器）。正确解是几何胶囊体 vs 胡须链最近距离。</td>
+        </tr>
+        <tr>
+          <td><span class="mono">H1</span><br>左右瞄准</td>
+          <td class="num">—</td>
+          <td class="d"><strong>用户搁置</strong>：弓的位置仍在动画数据手里；左右瞄准是未来一个 aim 修正层。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="warn">
+    <strong>IK 债原本三条同根（求解器自己猜几何），现在只剩两条。</strong>
+    A6「猜骨长」已清（v0.9.355）：骨长不再由谁<em>告诉</em>求解器，而是求解器去骨节点上<em>读</em>
+    —— 那就是本帧的事实，不需要传。攻击挤压段残差 33mm → 6.7mm，<code>ikErr &gt; 10mm</code> 的帧 71 → 0。
+    <br>还剩 A3「猜权重」（动画层替驱动层决定 <code>w=0 / w=1</code>）与 A7「猜谁接管」（布尔握手）。
+    这一条也顺带纠正了原先那句「不能分开修」：A6 修完之后 A3 的 <code>weight=1</code> 反而更站得住
+    —— 它只剩下「权重」这一个猜测了。
+  </div>
+
+  <!-- ============ 8 文件地图 ============ -->
+  <div class="card">
+    <h4>四条「不做」也是结论</h4>
+    <p><strong>· <code>sheath-grab</code> —— 删掉，不是接上。</strong>它躺了六个版本没有写者，
+    而「等第二步接上」这个理由早已过期：第二步（v0.9.351）用的是 <code>ArmTargetSpec.replacesLower</code>，
+    根本没碰这个标签。更硬的是<strong>没有一层拿得到写它所需的事实</strong> —— 「武器正在路上」由
+    <code>grabWeight(sheathW)</code> 算出，而 <code>sheathW</code> 是 <code>5.6</code> 之后帧尾推进的
+    表现权重，<code>2.0 combat</code> 写标签时读到的是上一帧；Core 侧只有 <code>armed</code>（收完仍为 false，太宽）
+    与 <code>drawTimer</code>（只覆盖抽出）。「手贴着武器走」是 IK 的执行状态，不是意图 ——
+    和「脚被钉在哪个锚点」同一类，而那从来不在 <code>footModes</code> 里。
+    现在有守卫：<code>Record&lt;HandMode, …&gt;</code> 穷举写者表，加值不登记 <code>tsc</code> 就红。</p>
+    <p><strong>· 假人接层表 —— 不做。</strong>15 层里假人只有 12 层的事可做，其中 6 层还是「写骨骼」而非「出角度」；
+    真正空转的是武器 / 握持 / 弓 / 脊柱拆分 / 手脚精细这 5 类，共 18 个 <code>LayerSpec</code>。
+    层表买的是「多来源混合 + 按层调权 + 越权守卫」，而假人每一格都只有一个来源 ——
+    接上去得到的是「跑 18 个空层的开销」换「一个它用不到的撤销能力」。真正的重复（状态机）已经由
+    <code>anim/locomotion-stop.ts</code> 的 step 函数消掉了（v0.9.354）。</p>
+    <p><strong>· <code>createBasePose</code> 统一复位 —— 不做。</strong><code>BASE_POSE</code> 是 15 个通道的表，
+    假人只用到 7 个；它缺 <code>head</code>（主角的 head 走语义槽，假人的 head 是手写复位 + 叠加受击/体态），
+    而且 <code>ankle</code> 那两条是 <code>pre-ik</code> 阶段、依赖拉伸系数 —— 假人没有拉伸层。收益 5 行，代价是引入一条不成立的依赖。</p>
+    <p><strong>· <code>stepTurnBlend</code> 统一换向 —— 暂不。</strong>它带 <code>dirSignDebounce</code>（配置 0.1s）那层去抖，
+    假人现在没有。接上等于让假人换向慢 0.1s，那是行为变更。要做就单独一刀、单独对拍。</p>
+  </div>
+
+  <h2><span class="n">08</span>文件地图</h2>
+
+  <div class="tw">
+    <table class="blocks">
+      <thead><tr><th>文件</th><th class="num">行</th><th>装什么</th></tr></thead>
+      <tbody>
+        <tr><td><span class="mono">voxel-rig.ts</span></td><td class="num">3893</td><td class="d">组合根：骨架装配、层注册表、四个残留层函数（1.1 / 2.05 / 2.06 / 2.5）、诊断读数</td></tr>
+        <tr><td><span class="mono">rig/lower-stage.ts</span></td><td class="num">763</td><td class="d"><code>1.0 lower</code> 工厂 + 九个 <code>step*</code></td></tr>
+        <tr><td><span class="mono">rig/foot-stage.ts</span></td><td class="num">804</td><td class="d">脚部 IK 主链（4.00~4.06），被 <code>3.0</code> 调</td></tr>
+        <tr><td><span class="mono">rig/spine-stage.ts</span></td><td class="num">798</td><td class="d"><code>3.0 spine</code> 工厂 + 六个子函数</td></tr>
+        <tr><td><span class="mono">rig/combat-stage.ts</span></td><td class="num">719</td><td class="d"><code>2.0 combat</code> 工厂 + 十一个子函数</td></tr>
+        <tr><td><span class="mono">rig/foot-contact.ts</span></td><td class="num">303</td><td class="d">每只脚的身份与写入权（<a href="#fsm-contact">②</a> <a href="#fsm-owners">③</a>）+ 滑行强度</td></tr>
+        <tr><td><span class="mono">foot-plant.ts</span></td><td class="num">1318</td><td class="d">落脚规划 / hold 状态机（<a href="#fsm-hold">⑤</a>）/ 收步 / 起步跨步</td></tr>
+        <tr><td><span class="mono">rig/foot-owner.ts</span></td><td class="num">113</td><td class="d">脚的所有权仲裁（<a href="#fsm-owner">④</a>）：优先级表 + 申报 + 诊断</td></tr>
+        <tr><td><span class="mono">arm-grip.ts</span></td><td class="num">303</td><td class="d">手臂目标表（<a href="#fsm-arm">⑦</a>）：<code>ARM_PRIO</code> + 折叠 + <code>replacesLower</code></td></tr>
+        <tr><td><span class="mono">rig/apply.ts</span></td><td class="num">389</td><td class="d">骨盆累加器 / 下沉账本 / <code>addPelvisY</code> / <code>applyHurtPelvis</code></td></tr>
+        <tr><td><span class="mono">anim/pose.ts</span></td><td class="num">712</td><td class="d"><code>AnimPose</code> 与语义槽读写（<code>editJoint</code> / <code>addJoint</code> / <code>setJoint</code>）</td></tr>
+        <tr><td><span class="mono">anim/frame-board.ts</span></td><td class="num">138</td><td class="d">帧板定义：每帧事实与唯一生产者</td></tr>
+        <tr><td><span class="mono">anim/layers.ts</span></td><td class="num">227</td><td class="d">执行模型：顺序 / 权重 / 快照混合 + <code>stage</code> / <code>kind</code> 语义声明</td></tr>
+        <tr><td><span class="mono">rig/driver.ts</span></td><td class="num">72</td><td class="d">骨架驱动层：唯一落盘点 + 次级动画 + 帧内刷新</td></tr>
+        <tr><td><span class="mono">dummy-rig.ts</span></td><td class="num">960</td><td class="d">假人骨架：材质桥 / 下沉预算 / 受击骨盆 / <strong>停步收相状态机</strong>与主角共用；姿态仍直接写骨骼（<strong>是对的</strong>，见 07 节）</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p class="foot">
+    数字口径：<code>node scripts/layer-audit.mjs</code>（AST 取行，不用正则数行）· 可写回
+    <code>docs/systems/anim-layer-inventory.md</code> 的「展开 / mark」两列。<br>
+    层 id 与骨骼节点名刻意不同名（<code>1.0 lower</code> vs 节点 <code>lower</code>），否则分不开「层」和「那根骨头」。<br>
+    本页 v0.9.377 · 15 层 / 1626 行 / 25 mark / 7 状态机。
+  </p>
+
+</div>
+</body>
+</html>

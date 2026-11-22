@@ -1,29 +1,32 @@
 import { createClock } from './adapters/clock';
-import { applyPose, blendPose, canInterpolate, capturePose } from './adapters/pose-interp';
-import type { PoseSnapshot } from './adapters/pose-interp';
 import { createInput } from './adapters/input';
 import type { InputFrame } from './adapters/input';
 import { clampZoom } from './adapters/pinch';
 import { createRecorder } from './adapters/telemetry';
 import {
-  EMPTY_INTENTS, WEAPON_ORDER, applyHit, clearPlotTestUnits, createWorld,
-  destructiblesReset, forceBreak, plotTestUnitCount, spawnPlotTestUnits,
+  EMPTY_INTENTS, WEAPON_ORDER, createWorld,
 } from './core';
-import type { HurtType, Intents, WeaponId } from './core';
-import { CORE_CONFIG, SCENE_CONFIG, VIEW_CONFIG, PLOTS, PLOT_ASSEMBLY } from './config';
-import { createDebugPanel } from './presentation/debug-panel';
+import type { Intents, WeaponId } from './core';
+import { AO_LAB, CORE_CONFIG, SCENE_CONFIG, VIEW_CONFIG, PLOTS, PLOT_ASSEMBLY } from './config';
 import type { DebugState } from './presentation/debug-panel';
-import { createLabPanel } from './presentation/lab-panel';
+import { createPanels } from './app-panels';
+import { createHurtLabel } from './presentation/hurt-label';
 import { createMotionDebug } from './presentation/motion-debug';
-import { createHud, hudDebug } from './presentation/hud';
+import { createHud } from './presentation/hud';
 import { createButtonStatusView } from './presentation/button-status';
+import { createActionPromptView } from './presentation/action-prompt';
 import { createPerfMeter } from './presentation/perf-meter';
-import { SHAKE_PRESETS } from './presentation/shake';
-import { describeSkillIndicators } from './presentation/skill-indicator';
 import { createPanelRow } from './presentation/overlay-fold';
 import { createSceneView } from './presentation/three-scene';
+import { createAppState } from './app-state';
+import { createHarness } from './app-harness';
+import { updateGaitTarget } from './presentation/gait-target';
 import { createTelemetryPanel } from './presentation/telemetry-panel';
 import { createWardrobeView } from './presentation/wardrobe';
+import { traitsTable } from './core/weapon-traits';
+import { createAudio } from './presentation/audio';
+import { isBladeLab, bladeLabFrame, createBladeLabHud, BLADE_LAB_TUNING } from './presentation/blade-lab';
+import { applyStartWeapon } from './start-weapon';
 
 const EMPTY_FRAME: InputFrame = {
   intents: { ...EMPTY_INTENTS },
@@ -62,17 +65,89 @@ export function startApp(): void {
 
   // 组装层是唯一同时认识 Core 与 Web 的地方；换平台时只重写这一层。
   const world = createWorld(CORE_CONFIG, SCENE_CONFIG);
+
+  applyStartWeapon(world.combat, location.search, WEAPON_ORDER); // v9s.222 ?weapon=
+
+  // v9s.218 · 实验链接（?bladeLab=1）只在带参数时生效：正常玩法走 game.json 正式参数，
+  // 带参数则把幅度放大到肉眼可见、配一键 A/B；改的是运行时配置深拷贝，不写回 game.json。
+  const bladeLabOn = isBladeLab(location.search);
+  if (bladeLabOn) {
+    // Core 自带的合法 A/B 开关：readiness=false → armed 恒 true → 武器永远握在手上，
+    // sheathW 归 0，applyTipLag 不再跳过（这正是正常玩法里看不到滞后的根因）。
+    world.config.combat.readiness = false;
+    world.combat.weapon = 'greatsword';
+    world.combat.armed = true;
+    // 拉近相机、关掉会糊住剑身的灰色贴身残影。
+    VIEW_CONFIG.camera.distance = BLADE_LAB_TUNING.cameraDistance;
+    VIEW_CONFIG.camera.pitchDeg = BLADE_LAB_TUNING.cameraPitchDeg;
+    VIEW_CONFIG.camera.yawDeg = BLADE_LAB_TUNING.cameraYawDeg;
+    VIEW_CONFIG.afterimage.enabled = false;
+    VIEW_CONFIG.afterimage.alwaysOn = false;
+    // v9s.218：只演示「背风面抹开」这一件事。旧的末端滞后是刚体转动，同时开会让剑
+    // 既转又变形，A/B 对比里说不清是哪个在起作用 —— 直接关掉（0°）。
+    const tl = VIEW_CONFIG.weaponMount.tipLag;
+    if (tl) tl.maxDeg = BLADE_LAB_TUNING.tipLagMaxDeg;
+    // 把逐顶点形变调到肉眼可见：0.86 m 的尖楔在 7.5 m 近景下不可能看不见。
+    const sm = VIEW_CONFIG.weaponMount.bladeSmear;
+    if (sm) {
+      sm.enabled = true;
+      sm.maxLen = BLADE_LAB_TUNING.smear.maxLen;
+      sm.speedRef = BLADE_LAB_TUNING.smear.speedRef;
+      sm.tau = BLADE_LAB_TUNING.smear.tau;
+      sm.releaseTau = BLADE_LAB_TUNING.smear.releaseTau;
+      sm.alongExp = BLADE_LAB_TUNING.smear.alongExp;
+      sm.backExp = BLADE_LAB_TUNING.smear.backExp;
+      sm.baseRatio = BLADE_LAB_TUNING.smear.baseRatio;
+      sm.fade = BLADE_LAB_TUNING.smear.fade;
+    }
+  }
   const view = createSceneView(
     container, world, VIEW_CONFIG, SCENE_CONFIG.stations, SCENE_CONFIG.slabs,
+    location.search, // v9s.266：只供 AO 管线读 `?ao=` / `?aoView=`
   );
+
+  // 实验 HUD：实时拉伸读数 + 一键 A/B。开关直接改运行时 bladeSmear.enabled，
+  // 按一下刀身立刻恢复原形、再按一下又被抹开，使用者可以自己确认差异。
+  const bladeLabHud = bladeLabOn
+    ? createBladeLabHud(document, (on) => {
+      const s = VIEW_CONFIG.weaponMount.bladeSmear;
+      if (s) s.enabled = on;
+    })
+    : null;
   const clock = createClock(world);
   const hud = createHud(hudEl);
   // v9s.x：常驻性能条（帧率 / 帧时间 / 慢帧 / sparkline）。独立于 HUD 折叠，
   // 任何面板收起时都能看到是否掉帧；纯观测，不进 Core / 快照。
   const perfMeter = createPerfMeter(perfEl);
+  /**
+   * 性能条第三行：体积雾的现场开销（关了就空）。
+   * 「多雾体 + 性能平衡」要能当场对照 —— 体数 / 步数 / 覆盖率 / 降档比例全在一行里。
+   */
+  const fogNote = (): string => {
+    const f = view.fogDebug();
+    if (!f.enabled) return '';
+    const vis = f.bodies.filter((b) => b.visible);
+    const steps = vis.length > 0 ? Math.max(...vis.map((b) => b.steps)) : 0;
+    const down = f.quality < 0.995 ? ` 降档${Math.round(f.quality * 100)}%` : '';
+    const res = f.res < 0.995 ? ` ${f.res === 0.5 ? '½' : f.res.toFixed(2)}res` : '';
+    return `雾 ${vis.length}/${f.bodies.length}体 ${steps}步 ${Math.round(f.screenPct * 100)}%屏${res}${down}`;
+  };
   // v9s.x：操作按钮状态层（冷却 / 蓄力 / 引导 / 冲刺 / 空中）。只读 World，
   // 每帧按需写 DOM，不碰 Core 确定性。
   const buttonStatus = createButtonStatusView();
+  // v9s.x：情景动作提示 —— 现在按攻击键会出哪招。只读 World，判据与 Core 门控同源。
+  const actionPrompt = createActionPromptView();
+  // v9s.63：程序化音效。浏览器要求用户手势后才能出声，首次触摸 / 点击 / 按键自动解锁；
+  // 未解锁期间的事件静默丢弃，不会在解锁瞬间爆出一串补播。
+  const audio = createAudio(VIEW_CONFIG.audio);
+  const unlockAudio = (): void => audio.unlock();
+  // v9s.x · FOLEY：拔刀 / 收刀音效的状态基准。combat.armed 是 Core 状态、没有对应事件，
+  // 只能在每个固定步末尾读边沿；首帧只记基准（开局持械不凭空响一声拔刀）。
+  // 纯表现层：虚拟 notify 只喂 audio，不进 world.events / recorder / 快照。
+  let prevArmed: boolean | null = null;
+  window.addEventListener('pointerdown', unlockAudio, { passive: true });
+  window.addEventListener('touchstart', unlockAudio, { passive: true });
+  window.addEventListener('keydown', unlockAudio);
   // v9r：状态 / 手感 / 调试收成一排胶囊，默认全部收起；v9s：点画布不再自动收起，
   //      展开后持续显示，方便边移动边看读数 / 速度曲线
   const fold = createPanelRow(hudEl);
@@ -104,6 +179,7 @@ export function startApp(): void {
   const wardrobe = createWardrobeView({
     view: VIEW_CONFIG,
     moveSpeed: world.config.moveSpeed,
+    traits: traitsTable(world.config.combat),
     toggleButton: document.getElementById('wardrobe-toggle'),
     getCharacterConfig: () => {
       const id = view.bodyTypes().id;
@@ -130,6 +206,25 @@ export function startApp(): void {
     // v9s.42：相位取「真正喂给 solveGait 的那个」，攻击段由等效跨步驱动在走，
     // Core 的 gaitPhase 在这段时间是冻住的，拿它画曲线会是一条平线。
     phaseSource: () => view.gaitDebug().phase,
+    // v9s.154：面板里的「步态圈」按钮 —— 画逻辑朝向 / 腰部 hip 补偿 / 双脚步态轮
+    gaitViz: {
+      toggle: () => view.toggleGaitViz(),
+      enabled: () => view.gaitVizEnabled(),
+      // v0.9.305：落脚点标记（右脚橙 / 左脚青）—— 与步态圈独立
+      toggleFeet: () => view.toggleGaitFeet(),
+      feetEnabled: () => view.gaitFeetEnabled(),
+    },
+    // v0.9.370：只留朝向 —— 屏蔽动作 / 摆腿，看 bodyYaw / headYaw / hipYaw(+lag) / lean
+    // 本身连不连续。状态源在骨架，面板只转发（见 motion-debug.ts 的 `poseOnly` 注释）。
+    poseOnly: {
+      toggle: () => {
+        const on = !view.poseOnlyEnabled();
+        view.setPoseOnly(on);
+        showToast(on ? '只留朝向：开（动作已屏蔽）' : '只留朝向：关');
+        return on;
+      },
+      enabled: () => view.poseOnlyEnabled(),
+    },
   });
   // 切后台回来时不要把它当成「单帧 300ms」的掉帧异常
   document.addEventListener('visibilitychange', () => {
@@ -141,20 +236,23 @@ export function startApp(): void {
     paused: false,
     showColliders: VIEW_CONFIG.showColliders,
     showGrid: VIEW_CONFIG.showGrid,
+    showHitDotGrid: true,
     showLab: VIEW_CONFIG.lab.enabled,
     showLabLabels: VIEW_CONFIG.lab.showLabels,
   };
+  // v9s.x：点阵默认开（与视图内部默认一致），这里显式同步一次，保证面板与画面同态
+  view.setHitDotGridEnabled(debug.showHitDotGrid);
 
-  // v8e：用户缩放倍率（纯表现层状态，不进 Core / 快照）；游戏复位时归 1
-  let userZoom = 1;
-  /** v9s.27 clip 工具台：锁住画面，主循环不再刷姿态（否则截图抓到的是下一帧待机）。 */
-  let clipHold = false;
+  // 纯表现层可变状态（缩放倍率 / 锁画面 / 插值档位 / 上一帧输入）收到一只盒子里，
+  // 主循环与调试钩子共用；详见 app-state.ts。不进 Core / 快照。
+  const state = createAppState(EMPTY_FRAME);
 
   const input = createInput({
     maxRadiusPx: () => VIEW_CONFIG.joystick.maxRadiusPx,
     deadZone: VIEW_CONFIG.joystick.deadZone,
     getBasis: () => view.getGroundBasis(),
     zoom: () => VIEW_CONFIG.zoom,
+    combatGesture: () => VIEW_CONFIG.combatGesture,
   });
 
   // 武器按钮高亮以 Core 状态为准（键盘、屏幕按钮、调试面板三种入口都能同步）
@@ -170,69 +268,53 @@ export function startApp(): void {
     panel.refreshWeapon();
   }
 
-  let lastFrame: InputFrame = EMPTY_FRAME;
+  // v9s.208：实验链接自动演示的半程编号（仅 bladeLab 使用，正常链接恒为 -1）
+  let bladeLabFiredHalf = -1;
   // 点击沿事件必须喂进一个 step 才算消费；暂停 / 低帧率时暂存到下一帧，避免丢输入
   let pendingDummyClick = 0;
 
-  /** v8e：用户缩放归 1（恢复基础镜头距离），调试面板与工位面板共用同一份实现 */
-  const resetZoom = (): void => {
-    userZoom = 1;
-    view.setZoom(1);
+  // v9s.x：toast 容器 + showToast —— 提到面板构造之前，因为 createPanels 要把它当参数传入
+  // （body / wind 处理器也用它，所以留在 app.ts 而非 app-panels.ts）。
+  const toast = document.createElement('div');
+  toast.style.cssText = [
+    'position:fixed', 'left:50%', 'top:14px', 'transform:translateX(-50%)',
+    'padding:6px 14px', 'border-radius:999px', 'font:600 13px/1.4 system-ui,sans-serif',
+    'color:#0b1620', 'background:#8fd0ff', 'box-shadow:0 4px 16px rgba(0,0,0,.35)',
+    'opacity:0', 'transition:opacity .18s', 'pointer-events:none', 'z-index:99',
+  ].join(';');
+  document.body.appendChild(toast);
+  let toastTimer = 0;
+  const showToast = (text: string): void => {
+    toast.textContent = text;
+    toast.style.opacity = '1';
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => { toast.style.opacity = '0'; }, 1600);
   };
 
-  const panel = createDebugPanel(world, VIEW_CONFIG, debug, {
-    singleStep: () => clock.singleStep(lastFrame.intents),
-    reset: () => {
-      userZoom = 1;
-      clock.singleStep({ ...EMPTY_INTENTS, resetPressed: true });
-    },
-    resetZoom,
-    onToggleColliders: (v) => view.setCollidersVisible(v),
-    onToggleGrid: (v) => view.setGridVisible(v),
-    onToggleLab: (v) => view.setLabVisible(v),
-    onToggleLabLabels: (v) => view.setLabLabelsVisible(v),
-    // v9s.38：把三个持械陪练一次切到同一行为（调试混战强度时不用逐个点）
-    setFighterMode: (mode) => {
-      for (const d of world.dummies) {
-        if (!d.weapon) continue;
-        d.mode = mode;
-        d.attackPhase = 'idle';
-        d.attackPhaseTimer = 0;
-        d.attackProgress = 0;
-        d.attackCooldown = 0;
-        if (d.combat) {
-          d.combat.phase = 'idle';
-          d.combat.attackProgress = 0;
-          d.combat.comboIndex = 0;
-        }
-      }
-    },
-  });
+  // v9s.x · 氢气球：拿起 / 放下。状态源只有 SceneView 一份，情景按钮（hub 工位）与全局 H 键共用
+  // 同一份实现，不进 Intents / 快照（纯表现层）；传入 createPanels 供 hub 工位按钮调用。
+  const toggleBalloon = (): void => {
+    const next = !view.balloonHeld();
+    view.setBalloonHeld(next);
+    showToast(next ? '气球拿在手里了，会慢慢飘起来（H 切换）' : '气球松手了，会缓缓落回地面定住（H 切换）');
+  };
 
-  // v9s.15：测试工位 —— 点名字直接传送到该工位的落点，相机瞬移不滑行；
-  // 桌面端 [ / ] 循环、\ 召回假人。传送只清玩家侧瞬时状态，不重开一局。
-  // v9s.43：工位 / 地块来自 assemblePlots() 的动态拼合结果；带 testSpawn 的地块
-  // 额外有一枚测试按钮，点了先传送到拼合后的落点、再就地生成假人 / 陪练。
-  const lab = createLabPanel({
-    stations: PLOT_ASSEMBLY.stations,
-    plots: PLOTS,
-    world,
-    view,
-    onResetZoom: resetZoom,
-    // 先清掉全部测试单位（保证 id / 渲染对象数组前缀稳定），再在当前地块生成。
-    // 这是运行时调试操作，不进 Intents / step，因此不影响确定性回放 / golden。
-    onPlotTest: (plot) => {
-      clearPlotTestUnits(world);
-      const n = spawnPlotTestUnits(world, plot);
-      showToast(`已在「${plot.name}」生成 ${n} 人 · 点「清除测试单位」回基线`);
-      return n;
-    },
-    onClearTestUnits: () => {
-      const n = clearPlotTestUnits(world);
-      showToast(n > 0 ? `已清除 ${n} 个测试单位` : '当前没有测试单位');
-      return n;
-    },
+  // v9s.x · 面板装配（第二刀）：调试面板 / 测试工位面板 / 情景工位操作条全部由 createPanels
+  // 构造，app.ts 只保留装配顺序与帧循环里对 panel / lab / stationActions 的消费。
+  const panels = createPanels({
+    world, view, config: VIEW_CONFIG, debug, clock, state,
+    stations: PLOT_ASSEMBLY.stations, plots: PLOTS,
+    qrRuntime: view.quantumRippleConfig(),
+    showToast, toggleBalloon,
   });
+  const { panel, lab, stationActions, getSweepGate } = panels;
+
+  // v9s.268：`?aoLab=1` 打开就站在试验场里。地块按 id 字典序排在最后，不传送的话
+  // 玩家出生在「中央 8 向」，四周都是深色默认工位 —— 看上去就像试验场根本没装配。
+  if (AO_LAB) lab.goto('zz-ao-lab');
+
+  // v9s.x：受击测试标注（进度弧工位）。仅在进入 `meter` 工位时显示，实时读出最近一次受击的假人状态。
+  const hurtLabel = createHurtLabel();
 
   // v9r：把两个后创建的面板控制钩子交给胶囊行，显隐 / 文案只有这一份状态源
   fold.register({ motion: motionDebug, debug: panel.gui });
@@ -253,21 +335,6 @@ export function startApp(): void {
     const id = view.bodyTypes().id;
     bodyBtn.textContent = `体型 ${bodyName(id)}`;
     bodyBtn.setAttribute('aria-label', `切换体型（当前：${bodyName(id)}，快捷键 B）`);
-  };
-  const toast = document.createElement('div');
-  toast.style.cssText = [
-    'position:fixed', 'left:50%', 'top:14px', 'transform:translateX(-50%)',
-    'padding:6px 14px', 'border-radius:999px', 'font:600 13px/1.4 system-ui,sans-serif',
-    'color:#0b1620', 'background:#8fd0ff', 'box-shadow:0 4px 16px rgba(0,0,0,.35)',
-    'opacity:0', 'transition:opacity .18s', 'pointer-events:none', 'z-index:99',
-  ].join(';');
-  document.body.appendChild(toast);
-  let toastTimer = 0;
-  const showToast = (text: string): void => {
-    toast.textContent = text;
-    toast.style.opacity = '1';
-    window.clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(() => { toast.style.opacity = '0'; }, 1600);
   };
   const cycleBody = (): void => {
     if (bodyIds.length < 2) {
@@ -311,293 +378,23 @@ export function startApp(): void {
     if (e.code === 'KeyB') cycleBody();
     // W/A/S/D 是移动键，V 是手感面板，B 是体型；风开关只能用没被占用的 G。
     else if (e.code === 'KeyG') toggleWind();
+    // H 空闲：全局拿起 / 放下氢气球（离开中央工位后也能操作）
+    else if (e.code === 'KeyH') toggleBalloon();
   });
 
-  (window as unknown as { __harness?: unknown }).__harness = {
-    world, view, clock, input, viewConfig: VIEW_CONFIG, debug,
-    /**
-     * v9s.55：手动步进一帧（配合 `debug.paused = true`）。
-     * 验收「起手 / 收招每一帧」时，截图在软件渲染下要 3s 一张，实时抓帧必然错过；
-     * 暂停 + 逐帧推进才能精确停在某一帧。intents 只写差异字段，其余取空输入。
-     */
-    stepOnce: (patch: Record<string, unknown> = {}) => clock.singleStep(
-      { ...EMPTY_INTENTS, ...patch } as Intents,
-    ),
-    getUserZoom: () => userZoom,
-    // v9d：手势接口读数，技能层 / 自动化验收可直接订阅最近一次手势
-    getGestures: () => lastFrame.gestures,
-    getLastGesture: () => lastFrame.lastGesture,
-    // v9f：诊断记录（控制台 / 自动化验收都能直接取摘要或完整 dump）
-    telemetry: recorder,
-    telemetrySummary: () => recorder.summary(),
-    // v9k：方向罗盘（现已嵌入手感面板；接口保持不变）
-    dirDebug: motionDebug.dirDebug,
-    dirAngles: () => motionDebug.dirDebug.last(),
-    // v9q：速度曲线读数 / 窗口样本 / 面板开关，供线上验收直接取数值
-    motionDebug,
-    speedDebug: () => motionDebug.last(),
-    speedSamples: () => motionDebug.samples(),
-    // v9n：停步收相 / 侧移偏转 / 双腿姿态读数（验收用手感诊断）
-    gaitDebug: () => view.gaitDebug(),
-    /** v9s.50：蜘蛛骨架步态读数（人形返回 null）；验收「8 腿是否够得到」直接读这个 */
-    spiderDebug: () => view.spiderDebug(),
-    /** v9s.40：持械陪练的步态读数（只对 voxel-rig 的陪练有效，简化假人返回 null）。 */
-    dummyRigDebug: (id: number) => view.dummyRigDebug(id),
-    // v9s.23：挥击姿态（段号 / 方向 / 躯干三轴 / 肩部位移）
-    swingDebug: () => view.swingDebug(),
-    // v9s.32：持械待机姿态（权重 / 双臂偏移 / 躯干扭转 / 刀身仰角）
-    stanceDebug: () => view.stanceDebug(),
-    // v9s.33：动态平衡读数（COM / 捕获点 / 支撑余量 / 综合分）
-    balanceDebug: () => view.balanceDebug(),
-    // v9s.33：脊柱分段读数（腰 / 胸 / 颈）
-    spineDebug: () => view.spineDebug(),
-    // v9s.34：渲染插值读数（alpha = 累加器剩余 / fixedDt；applied = 本帧真的插值了）
-    interpDebug: () => ({ alpha: interpAlpha, applied: interpApplied, enabled: renderInterp, skip: interpSkip }),
-    /** v9s.34：渲染位姿（插值后的画面位置），验收「画面是否连续」读这个 */
-    renderPose: () => view.renderPose(),
-    /** v9s.35：朝向平滑读数（target = 插值后 bodyYaw，shown = 真正画出来的根节点 yaw） */
-    yawDebug: () => view.yawDebug(),
-    /** v9s.37：击地尘环读数（有没有真的生成 / 当前几圈 / 缩放与透明度） */
-    slamDebug: () => view.slamDebug(),
-    /** v9s.38：特效层级读数（地块是否不透明 / 关键层的 renderOrder） */
-    fxDebug: () => view.fxDebug(),
-    /** v9s.39：草块渲染读数（实例数 / draw call / dirty / 压弯 / 割断 / 碎片） */
-    grassDebug: () => view.grassDebug(),
-    /** v9s.56：飙血读数（喷发次数 / 活跃血珠 / 活跃血迹 / 已播到的 seq） */
-    bloodDebug: () => view.bloodDebug(),
-    /** v9s.56：某个假人的死亡渲染读数（倒地角 / 下沉量 / 升起量） */
-    deathDebug: (id: number) => view.deathDebug(id),
-    /** v9s.57：头顶血条读数（总条数 / 当前可见条数） */
-    healthBarDebug: () => view.healthBarDebug(),
-    /** v9s.61：两种残影实时读数（ghost 池 / RT 反馈，含 rt.occlusion 遮挡门控），验收直接读 */
-    afterimageDebug: () => view.afterimageDebug(),
-    /** v9s.56：假人血量快照（血量 / 是否死亡 / 距重生 / 击杀数），验收直接读 */
-    dummyHealth: () => world.dummies.map((d) => ({
-      id: d.id,
-      weapon: d.weapon,
-      hp: d.health.hp,
-      maxHp: d.health.maxHp,
-      dead: d.health.dead,
-      respawn: d.health.respawn,
-      revive: d.health.revive,
-      kills: d.health.kills,
-    })),
-    /** v9s.x：装备展示界面读数（开合 / 转台角 / 视线 / 换装 / 换色 / 分区与占位槽），
-     *  验收「动态站立 / 视线跟随 / 拖动旋转」与数据驱动分区直接读这里。
-     *  wardrobe / wardrobeCtl 同时开放给自动化驱动 open/close/setLook/dragBy，避免只能靠真实指针。 */
-    wardrobe: () => wardrobe.debug(),
-    wardrobeCtl: wardrobe,
-    /** v9s.x：操作按钮状态读数（冷却 / 蓄力 / 引导 / 冲刺 / 空中），验收按钮状态层直接读这里。 */
-    buttonStatus: () => buttonStatus.update(world),
-    /** v9s.x：常驻性能条读数（窗口 FPS / 帧时 / 慢帧 / 尖峰 / 固定步数），验收掉帧判定直接读这里。 */
-    perfDebug: () => perfMeter.snapshot(),
-    /** v9s.x：状态面板累计 DOM 写入数，验收「静止帧不写 DOM / 分区不掉帧」。 */
-    hudDebug: () => hudDebug(),
-    /** v9s.x：技能指示器读数（范围 / 形状 / 瞄准方向），验收数据驱动自动适配直接读这里。 */
-    skillIndicatorDebug: () => view.skillIndicatorDebug(),
-    /** v9s.x：指示器进出过渡系数（淡入 / 淡出），验收显示过渡直接读这里。 */
-    skillIndicatorFade: () => view.skillIndicatorFade(),
-    /** v9s.x：即时派生技能指示器描述（不依赖渲染帧），验收数据驱动自动适配。 */
-    skillIndicatorDescribe: (aimX?: number, aimZ?: number) =>
-      describeSkillIndicators(
-        world,
-        aimX !== undefined && aimZ !== undefined ? { x: aimX, z: aimZ } : undefined,
-      ),
-    /** v9s.x：震屏档位 / 预设表读数，验收「按击中类型分档 + 低频主导」直接读这里。 */
-    shakeDebug: () => {
-      const cam = view.diagnostics().camera;
-      return {
-        shake: cam.shake, kind: cam.shakeKind, preset: cam.shakePreset,
-        presets: SHAKE_PRESETS,
-      };
-    },
-    /**
-     * v9s.x：可破坏物件读数。cuts 给每个已断物件的断面高度 / 倾角 / 法线 / 翻倒角，
-     * 验收「高处打从高处断、切口朝攻击方向」直接读这里。
-     */
-    breakDebug: () => ({
-      version: __APP_VERSION__,
-      count: world.destructibles.length,
-      broken: world.destructibles.filter((s) => s.broken !== 0).length,
-      cuts: world.destructibles.map((s) => ({
-        id: s.id, kind: s.kind, broken: s.broken, cutU: s.cutU, theta: s.theta,
-        nx: s.nx, ny: s.ny, nz: s.nz, standU: s.standU,
-        fragments: s.fragments.length, height: s.height,
-      })),
-      rendered: view.destructibleDebug(),
-    }),
-    /**
-     * v9s.60：以指定受击类型 / 部位结算一次命中（走真机同一个 `applyHit`）。
-     * 断肢与倒地物理都按「最后一击」判定，验收必须能精确控制这一刀是什么 —— 靠真人挥砍
-     * 打到指定高度是碰运气，脚本要能直接给。
-     */
-    hitTest: (id: number, type: HurtType = 'heavy', hitU = 0.6, dirX = 0, dirZ = 1) => {
-      const i = world.dummies.findIndex((d) => d.id === id);
-      if (i < 0) return false;
-      applyHit(world, { kind: 'dummy', index: i }, {
-        type, duration: 0.24, dirX, dirZ, knockback: 0.35, hitU,
-      });
-      return true;
-    },
-    /** 自动化 / 演示：以给定命中点打断指定物件，走与真机同一个 cutPlane。 */
-    breakTest: (id: string, y: number, dx = 1, dy = 0, dz = 0) =>
-      forceBreak(world, id, y, dx, dy, dz),
-    /** 复位所有物件到完好直立（不动玩家 / 战斗）。 */
-    resetBreaks: () => { destructiblesReset(world); return world.destructibles.length; },
-    /** 本帧刀刃相交候选（表现层 → Intents 的那一层）。 */
-    breakHits: () => view.breakHits(),
-    /**
-     * v9s.42：风场读数 / 热切换（验收「默认开 + 按钮可关」）。
-     * configured = 配置里的开关（点按钮立即变）；rendered = 草层上一帧实际写进
-     * uniform 的值（会滞后一帧，两者分开报，避免把渲染节拍误读成开关没生效）。
-     */
-    windDebug: () => {
-      const w = view.grassDebug().wind;
-      return { configured: !!windCfg()?.enabled, rendered: w.enabled, time: w.time, gust: w.gust };
-    },
-    setWind: (on: boolean) => {
-      const wc = windCfg();
-      if (!wc) return false;
-      wc.enabled = !!on;
-      syncWindLabel();
-      return wc.enabled;
-    },
-    /** v9s.34：A/B 开关（验收「插值开 / 关」的画面差别，不用改 config 重启） */
-    setRenderInterp: (on: boolean) => {
-      renderInterp = !!on;
-      return renderInterp;
-    },
-    /** v9s.35：主循环是否被 clip 工具台锁住（锁住时 view.render 完全不跑，画面定格） */
-    renderHold: () => clipHold,
-    /**
-     * v9s.56：手动锁画面（配合 `paused` + `stepOnce` + `view.render`）。
-     * 飙血 / 倒地这种「几百毫秒就过去了」的表现，实时抓帧必然错过；锁住主循环之后
-     * 由脚本逐帧推进，才能精确停在「血在空中」「尸体躺下」「从地里升起」那几帧。
-     */
-    holdRender: (on: boolean) => { clipHold = !!on; return clipHold; },
-    // v9s.32：挥空时刀光增亮的读数（证明「不震屏也有反馈」）
-    trailDebug: () => view.trailDebug(),
-    // v9s.26：刃身两端世界坐标（验收横扫仰角，避免被斜俯视截图误导）
-    bladeWorld: () => view.bladeWorld(),
-    projectPoint: (x: number, y: number, z: number) => view.projectPoint(x, y, z),
-    // v9s.30：体型切换（B 键 / 顶部胶囊同一入口），验收可直接看长腿 / 长臂下的姿态
-    setBodyType: (id: string) => {
-      const next = view.setBodyType(id);
-      syncBodyLabel();
-      return next;
-    },
-    bodyTypes: () => view.bodyTypes(),
-    bladesWorld: () => view.bladesWorld(),
-    /**
-     * v9s.27 clip 工具台：把表现层定格到「某武器 · 某连击段 · 某进度」。
-     * 只改 combat 的表现入参并跑真实 render()，不推进 Core、不触发判定 ——
-     * 因此读到的手臂链 / 挂点反解 / 刀光全都是真机链路，不是另算一套。
-     */
-    clipLab: {
-      clips: () => Object.keys(VIEW_CONFIG.animation.swing?.clips ?? {}),
-      preview: (opts: {
-        weapon: WeaponId; comboIndex: number; progress: number; warm?: number;
-        /** v9s.28：直接指定剪辑时间轴 0..1（不给则用 progress 过 swingCurve 的真实映射） */
-        t?: number;
-      }) => {
-        const cb = world.combat;
-        const saved = { ...cb };
-        cb.weapon = opts.weapon;
-        cb.phase = 'active';
-        cb.comboIndex = Math.max(1, Math.min(3, Math.floor(opts.comboIndex)));
-        cb.attackProgress = Math.max(0, Math.min(1, opts.progress));
-        cb.attackFacing = world.character.bodyYaw;
-        // v9s.28：指定 t 时绕过 swingCurve。否则 progress=0.5 实际采样的是剪辑 t=1，
-        // 工具改中段关键帧会「看着没反应」。
-        view.setClipT(typeof opts.t === 'number' ? opts.t : null);
-        // 多渲染几帧让腕部滞后 / 副手握持 IK 收敛到稳态，避免读到过渡帧
-        const warm = Math.max(1, Math.min(30, Math.floor(opts.warm ?? 12)));
-        clipHold = true; // 先锁画面，再逐帧渲染到目标姿态
-        for (let i = 0; i < warm; i++) view.render(world, 1 / 60);
-        view.setClipT(null);
-        Object.assign(cb, saved);
-        return { ...view.swingDebug(), blade: view.bladeWorld(), blades: view.bladesWorld() };
-      },
-      /** 固定朝向，保证不同进度截图可比（不写 Core，只写表现层读的那个值） */
-      face: (yaw: number) => { world.character.bodyYaw = yaw; },
-      /** 推近 / 拉远（纯表现层，等价于滚轮缩放） */
-      zoom: (z: number) => {
-        userZoom = clampZoom(z, 1, VIEW_CONFIG.zoom.min, VIEW_CONFIG.zoom.max);
-        view.setZoom(userZoom);
-      },
-      /** 解锁画面，交还主循环 */
-      release: () => { clipHold = false; },
-    },
-    // v9s.24：腕部滞后读数（武器相对手的自由度）
-    // v9s.62：GPU / 场景资源读数（诊断移动端周期性卡顿，看资源是否只增不减）
-    gpuDebug: () => view.gpuDebug(),
-    weaponDebug: () => view.weaponDebug(),
-    gripDebug: () => view.gripDebug(),
-    /**
-     * v9s.43：动态地块拼合读数 —— 每个地块的 id / 位置来源 / 槽位 / 拼合后中心，
-     * 以及当前测试单位数。验收「工位传送跟着实际拼合位置走」直接读这个。
-     */
-    plotDebug: () => ({
-      version: __APP_VERSION__,
-      count: PLOT_ASSEMBLY.plots.length,
-      diagnostics: PLOT_ASSEMBLY.diagnostics,
-      testUnits: plotTestUnitCount(world),
-      dummies: world.dummies.length,
-      // 表现层已建好的渲染对象数：应与 dummies 严格相等，否则「生成了但没画出来」。
-      rendered: view.dummyRenderCount(),
-      // v9s.49：地板读数 —— 验收「每块地都有地板、地板铺满包围盒、没有洞」直接读这两个。
-      bounds: PLOT_ASSEMBLY.bounds,
-      worldBounds: world.config.worldBounds,
-      slabs: PLOT_ASSEMBLY.slabs.map((s) => ({
-        plotId: s.plotId,
-        cell: s.cell,
-        span: s.span,
-        rect: [s.minX, s.maxX, s.minZ, s.maxZ],
-        top: s.top,
-      })),
-      plots: PLOT_ASSEMBLY.plots.map((p) => ({
-        id: p.id,
-        index: p.index,
-        placement: p.placement,
-        slot: p.slot,
-        cell: p.cell,
-        span: p.span,
-        centerX: p.centerX,
-        centerZ: p.centerZ,
-        spawnX: p.station.spawnX,
-        spawnZ: p.station.spawnZ,
-        slab: [p.slab.minX, p.slab.maxX, p.slab.minZ, p.slab.maxZ],
-        hasTest: !!p.testSpawn,
-      })),
-    }),
-    /** v9s.43：在指定地块就地生成测试单位（先传送到拼合落点），返回生成数量。 */
-    spawnAt: (id: string | number) => lab.spawnAt(id),
-    /** v9s.43：清除所有由测试按钮生成的单位，返回移除数量。 */
-    clearSpawned: () => lab.clearSpawned(),
-    // v9s.15：测试工位 —— 自动化验收可直接 goto 逐个工位截图 / 取状态
-    lab: {
-      stations: PLOT_ASSEMBLY.stations,
-      plots: PLOTS,
-      goto: (id: string | number) => lab.goto(id),
-      current: () => lab.current(),
-      recall: () => lab.recall(),
-      spawnAt: (id: string | number) => lab.spawnAt(id),
-      clearSpawned: () => lab.clearSpawned(),
-    },
-  };
+  (window as unknown as { __harness?: unknown }).__harness = createHarness({
+    world, view, clock, input, debug, recorder, motionDebug, wardrobe, buttonStatus,
+    perfMeter, audio, lab, state, windCfg, syncWindLabel, syncBodyLabel,
+  });
 
   let last = performance.now();
   let fps = 60;
   let lastDiagTick = 0;
-  // v9s.34：定步长渲染插值 —— 只保存「驱动骨架的连续量」，不含 World 本体
-  // v9s.34：渲染插值总闸（config.view.renderInterp.enabled，可热关做 A/B）
-  let renderInterp = VIEW_CONFIG.renderInterp?.enabled ?? true;
-  let poseCur: PoseSnapshot = capturePose(world);
-  let posePrev: PoseSnapshot | null = null;
-  let interpAlpha = 1;
-  let interpApplied = false;
-  /** v9s.35：本帧没能插值的原因（''=插值了；'off' 关闭；'noprev' 首帧；'key' 离散键变了；'alpha' 已到 1） */
-  let interpSkip: string = '';
+
+  // v9s.156：侧后方步态工位（gait）的自动注视目标。进入 gait 时在「真实 world」上挂一个
+  // 站桩的 follow 假人，让角色身体转向它（威胁注视激活），便于看侧后方步态；走出地块即移除，
+  // 不影响其它工位的 gaze。详见 src/presentation/gait-target.ts（纯决策 + 改真实 world）。
+  let gaitTargetId: number | null = null;
 
   // ---- v9s.62：`?diag=1` 现场读数 ----
   // 移动端「隔一段时间卡几秒」在桌面上复现不出来，只能让真机自己报数：
@@ -620,35 +417,20 @@ export function startApp(): void {
   }
 
   /**
-   * v9s.34：给渲染层挑一个「世界」——插值开且两个快照可插值时，返回套了插值姿态的替身；
-   * 否则原样返回（暂停 / 换武器 / 跨段 / 离散事件都是 snap）。
+   * v0.9.322：渲染用**真实步状态**。
+   *
+   * 骨架已改由固定步推进（`view.advance`），渲染层必须与它同源 —— 根节点位置取
+   * 插值值、骨架取真实值时，脚在世界里会错开半步（走路 1.5 m/s ≈ 25mm，读作滑）。
+   *
+   * v9s.34 的 Core 姿态插值在这里停用：它的作用是「60Hz 逻辑、高刷屏」的位置平滑，
+   * 而现在位置与姿态都锁在同一个固定步上，插值反而制造错位。`state.interp*` 字段
+   * 保留给 HUD 显示当前策略（`fixedstep`），不是死字段。
    */
-  function pickRenderWorld(frameSeconds: number): typeof world {
-    const on = renderInterp && !debug.paused && debug.timeScale > 0;
-    interpApplied = false;
-    interpSkip = '';
-    if (!on) {
-      interpSkip = 'off';
-      interpAlpha = 1;
-      return world;
-    }
-    if (!posePrev) {
-      interpSkip = 'noprev';
-      interpAlpha = 1;
-      return world;
-    }
-    if (!canInterpolate(posePrev, poseCur)) {
-      interpSkip = 'key';
-      interpAlpha = 1;
-      return world;
-    }
-    const a = clock.alpha;
-    interpAlpha = a;
-    // alpha ≈ 1 时插值结果与当前步几乎相同，省掉一次对象分配
-    if (a >= 0.999) { interpSkip = 'alpha'; return world; }
-    interpApplied = true;
-    void frameSeconds;
-    return applyPose(world, blendPose(posePrev, poseCur, a));
+  function renderWorld(): typeof world {
+    state.interpApplied = false;
+    state.interpSkip = 'fixedstep';
+    state.interpAlpha = 1;
+    return world;
   }
 
   function frame(now: number): void {
@@ -659,9 +441,9 @@ export function startApp(): void {
     const sampled = input.sample();
     // v8e：把本帧捏合 / 滚轮 / 快捷键比例累乘到用户倍率并限幅；复位归 1。
     // 缩放是纯表现层状态，不喂进 Intents，也不影响 Core 的确定性 / 快照。
-    if (sampled.intents.resetPressed) userZoom = 1;
-    userZoom = clampZoom(userZoom, sampled.zoomScale, VIEW_CONFIG.zoom.min, VIEW_CONFIG.zoom.max);
-    view.setZoom(userZoom);
+    if (sampled.intents.resetPressed) state.userZoom = 1;
+    state.userZoom = clampZoom(state.userZoom, sampled.zoomScale, VIEW_CONFIG.zoom.min, VIEW_CONFIG.zoom.max);
+    view.setZoom(state.userZoom);
 
     let clickId = sampled.intents.dummyClickId;
     if (sampled.tap) {
@@ -670,43 +452,121 @@ export function startApp(): void {
     }
     if (clickId > 0) pendingDummyClick = clickId;
 
-    lastFrame = {
+    // v9s.208：实验链接自动演示（往返走动 + 周期横扫），无需手动操作就能看到剑尖拖后。
+    // 只在 ?bladeLab=1 时计算；正常链接这一行完全不参与，输入逐帧原样。
+    const labStep = bladeLabOn ? bladeLabFrame(world.tick, bladeLabFiredHalf) : null;
+    if (labStep) bladeLabFiredHalf = labStep.half;
+    state.lastFrame = {
       ...sampled,
       intents: {
         ...sampled.intents,
+        ...(labStep ? labStep.intents : {}),
         dummyClickId: pendingDummyClick,
         // v9s.x：表现层算出的 3D 刀刃相交候选，Core 消费并按本帧刀风裁决。
         breakHits: view.breakHits(),
       } as Intents,
     };
     // v9f：逐步收集事件（掉帧补算多步时只有最后一步的留在 world.events 里）
-    const steps = clock.frame(dt, lastFrame.intents, debug.timeScale, debug.paused, () => {
+    const steps = clock.frame(dt, state.lastFrame.intents, debug.timeScale, debug.paused, () => {
+      // v9s.x · FOLEY：combat.armed 边沿 → 拔刀 / 收刀音。用虚拟 notify 走 audio 的
+      // name 分发，不必为音效扩 Core 的 EventType；故意不写进 world.events，
+      // 所以 recorder / 确定性快照完全看不到这一步。
+      const armed = world.combat.armed;
+      if (prevArmed === null) prevArmed = armed;
+      else if (armed !== prevArmed) {
+        const p = world.character.position;
+        audio.handleEvent({
+          type: 'notify', name: armed ? 'weapon-draw' : 'weapon-sheathe',
+          tick: world.tick, x: p.x, y: p.y, z: p.z, value: 0,
+        });
+        prevArmed = armed;
+      }
       const list = world.events;
-      for (let i = 0; i < list.length; i++) recorder.event(list[i], world.time);
-      // v9s.34：每个固定步结束后滚一次姿态快照，掉帧补算多步时 prev 才是「上一步」
-      posePrev = poseCur;
-      poseCur = capturePose(world);
+      for (let i = 0; i < list.length; i++) {
+        const e = list[i];
+        recorder.event(e, world.time);
+        audio.handleEvent(e);   // v9s.63：每个固定步逐条喂，掉帧补算也不漏音
+        // v9s.63：hit 事件带 Core 结算的精确伤害，逐条转发给跳数字层（木桩也跳）
+        view.damageNumberEvent(e, world.config.dummies.height,
+          e.type === 'hit' && world.hitMarks.some((m) => m.id === e.value && m.fatal));
+      }
+      // v0.9.322：骨架推进跟着固定步走 —— 掉帧一帧两步时骨架也推两次，
+      // 离散状态（落脚状态机 / 计时器 / latch）与 60fps 逐步相同。
+      view.advance(world, world.config.fixedDt);
+      // v0.9.348 · 剪辑标记的第一个消费方：音效。
+      //
+      // 通道（`clip-marks` → `takeClipMarks`）从 v0.9.333 就通了，只是没有认领方 ——
+      // 队列一直靠调试面板 / 截图脚本顺手取走，谁没取就攒到 64 条溢出。这里每个固定步
+      // 取一次，只认 `sfx.<事件名>` 这一域：标记名是词汇表内的字符串，音效按它分发，
+      // 不认识的名字本来就走 `default` 静音，所以「数据里写了个没人懂的标记」不会响。
+      //
+      // 为什么不塞进 `world.events`：标记是**表现层**的离散事实（剪辑播到哪），
+      // 不是 Core 的规则事件；进了事件队列就会进 recorder 与确定性快照。
+      const marks = view.takeClipMarks();
+      for (let i = 0; i < marks.length; i++) {
+        const m = marks[i];
+        if (!m.name.startsWith('sfx.')) continue;
+        const p = world.character.position;
+        audio.handleEvent({
+          type: 'notify', name: m.name.slice(4),
+          tick: world.tick, x: p.x, y: p.y, z: p.z, value: m.value,
+        });
+      }
     });
     if (steps > 0) pendingDummyClick = 0;
-    recorder.sample(world, lastFrame, dt * 1000, steps);
-    perfMeter.update(dt * 1000, steps);
-    for (const g of lastFrame.gestures) recorder.gesture(g);
+    /**
+     * v0.9.376 · **渲染时间与逻辑时间同源**。
+     *
+     * 骨架 / 位置由固定步推进（`view.advance`，每步 `fixedDt`），而相机、粒子、拖尾、
+     * 高度/朝向低通全是按**真实帧** `dt` 推进的。两者只有在「渲染帧率 = 逻辑步频的
+     * 整数倍」时才一致：
+     *
+     *  · 120/144Hz：3 帧才走 1 步。相机平滑已经吃掉 20.8ms，角色位置只走了 16.7ms ——
+     *    读作「角色被画面甩下半拍」；`stepSmoother` 更明显，它会在 0 步的帧里继续
+     *    逼近目标高度，脚已经落地、身体还在往下沉。
+     *  · 掉帧（30fps）：一帧跑 2 步，反过来「角色冲出画面」，相机的 33ms 与逻辑的
+     *    33.3ms 差一点，长跑会累积成漂移。
+     *
+     * 改成「本帧实际推进的逻辑时间」：0 步的帧所有平滑都停住（画面内容本来也没变），
+     * 2 步的帧一次走完两帧的量。`dt` 仍按真实帧时长喂 recorder（那是观测，不是驱动）。
+     *
+     * v0.9.399 试过在 `debug.paused` 时退回真实 `dt`（想让暂停期间纯视觉过渡继续走），
+     * 撤回：smoke 里多个用例把 `debug.paused` 当「时间冻结」用，退回真实 dt 后
+     * 量子涟漪 / 指示器淡入的采样点全部错位（73/75 → 72/75）。要区分「诊断暂停」与
+     * 「本帧 0 步」得先给 smoke 一个显式的 frozen 语义，不在这一轮做。
+     */
+    const renderDt = steps * world.config.fixedDt;
+    // v9s.156：在真实 world 上维护 gait 自动注视目标（render 之前，确保本帧快照能带上它）
+    gaitTargetId = updateGaitTarget(world, PLOT_ASSEMBLY.stations, gaitTargetId);
+    recorder.sample(world, state.lastFrame, dt * 1000, steps);
+    perfMeter.update(dt * 1000, steps, fogNote);
+    for (const g of state.lastFrame.gestures) recorder.gesture(g);
     if (now - lastDiagTick > 250) {
       lastDiagTick = now;
       diagPanel.tick();
     }
 
     syncWeaponButtons(world.combat.weapon);
+    // v9s.218：实验链接的实时最大拉伸量读数（仅 bladeLab 时存在，零成本）
+    if (bladeLabHud) bladeLabHud.setLen(view.weaponDebug().smearLen);
     buttonStatus.update(world);
+    actionPrompt.update(world);
     // v9s.x：拖拽瞄准方向喂给技能指示器（纯表现，不进 Intents 的确定性路径之外）
-    const aimDir = lastFrame.intents.aimActive
-      ? { x: lastFrame.intents.aimX, z: lastFrame.intents.aimZ }
+    const aimDir = state.lastFrame.intents.aimActive
+      ? { x: state.lastFrame.intents.aimX, z: state.lastFrame.intents.aimZ }
       : undefined;
-    if (!clipHold) view.render(pickRenderWorld(dt), dt, aimDir);
+    if (!state.clipHold) view.render(renderWorld(), renderDt, aimDir);
     lab.tick();
-    motionDebug.update(world, lastFrame, view.getGroundBasis());
+    stationActions.tick(world);
+    // v9s.x：受击测试标注 —— 仅进度弧工位显示，读出最近一次受击的假人状态（类型 / 部位 / 来向 / 击退 / 扭转）。
+    hurtLabel.setVisible(stationActions.currentStationId() === 'meter');
+    hurtLabel.update(world);
+    // v9s.x：扫掠门只在「命中落点工位」内才生效；离开工位（其它区域）强制关闭，
+    // 由每帧的这条约束兜底，无论之前开关态如何，走出工位立刻收起门显示。
+    view.setSweepGateEnabled(stationActions.currentStationId() === 'z-hit-dots' && getSweepGate());
+    motionDebug.update(world, state.lastFrame, view.getGroundBasis());
     const diag = view.diagnostics();
-    hud.update(world, fps, steps, lastFrame, debug, {
+    hud.update(world, fps, steps, state.lastFrame, debug, {
       attackBlend: diag.attackBlend,
       attackWeights: diag.attackWeights,
       landing: diag.landing,

@@ -1,3 +1,4 @@
+import { traitsTable } from '../src/core/weapon-traits';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createVoxelRig } from '../src/presentation/voxel-rig';
@@ -18,7 +19,7 @@ function makeRig(w: World): { rig: VoxelRig; n: ReturnType<typeof rigNodes> } {
   const rig = createVoxelRig(
     raw.view.voxel, raw.view.colors, w.config.moveSpeed,
     raw.view.orientation, raw.view.gait, raw.view.weaponMount, raw.view.lean, raw.view.hurt,
-    raw.view.animation,
+    raw.view.animation, undefined, undefined, undefined, undefined, traitsTable(raw.core.combat)
   );
   return { rig, n: rigNodes(rig) };
 }
@@ -26,7 +27,7 @@ function makeRig(w: World): { rig: VoxelRig; n: ReturnType<typeof rigNodes> } {
 type SegRec = {
   /** 该段跨步的起始相位（`attackWeights().strideBase`） */
   base: number;
-  /** 段内腿角差 (hipL − hipR) 的极值：>0 = 右腿在前 */
+  /** 段内腿角差 (hipR − hipL) 的极值：>0 = 右腿在前 */
   dMin: number;
   dMax: number;
   /** 换到这一段的那一帧：腿角 / 骨盆前后位移的单帧跳变 */
@@ -53,16 +54,16 @@ function sample(presses: (w: World, i: number) => boolean, frames: number): Prob
   const probe: Probe = { segs: new Map(), attacks: new Map() };
   let prevSeg = 0;
   let prevAttack = 0;
-  let prevL = n.hipL.rotation.x;
+  let prevR = n.hipR.rotation.x;
   let prevZ = n.pelvis.position.z;
   for (let i = 0; i < frames; i++) {
     run(w, 1, intent({ attackPressed: presses(w, i) }));
     rig.update(w.character, w.combat, w.playerHurt, w.config.fixedDt, false, w.time);
     const c = w.combat;
     const aw = rig.attackWeights();
-    const d = n.hipL.rotation.x - n.hipR.rotation.x;
+    const d = n.hipR.rotation.x - n.hipL.rotation.x;
     const z = n.pelvis.position.z;
-    const jumpLeg = Math.abs(n.hipL.rotation.x - prevL);
+    const jumpLeg = Math.abs(n.hipR.rotation.x - prevR);
     const jumpZ = Math.abs(z - prevZ);
     if (c.phase !== 'idle') {
       const newSeg = c.comboIndex !== prevSeg;
@@ -89,7 +90,7 @@ function sample(presses: (w: World, i: number) => boolean, frames: number): Prob
       prevSeg = 0;
       prevAttack = 0;
     }
-    prevL = n.hipL.rotation.x;
+    prevR = n.hipR.rotation.x;
     prevZ = z;
   }
   return probe;
@@ -98,20 +99,19 @@ function sample(presses: (w: World, i: number) => boolean, frames: number): Prob
 const mash = (w: World): boolean => w.combat.phase === 'recovery' && w.combat.phaseTimer > 0.05;
 
 describe('v9s.41 连击跨步换腿', () => {
-  it('三段连击：每段起始相位比上一段多走 ≈π（一步），不再回到同一基准', () => {
+  it('三段连击：每段都比上一段多迈（≥ 一步），步数随预测位移增加', () => {
     const { segs } = sample(mash, 220);
     const s1 = segs.get(1)!;
     const s2 = segs.get(2)!;
     const s3 = segs.get(3)!;
+    // v0.9.392：步数 = 本段 lunge / stepSpan（剑盾 0.95 / 0.45 / 0.6 m → 1.7 / 0.8 / 1.1 步）。
+    // 相位输出是 `wrapPi` 折叠过的（`drive.phase` 永远在 ±π 内），所以这里只守这条
+    // 测试原本要守的事：**三段不回到同一基准**（v9s.41 的 bug 是三段相位完全相同，
+    // 腿的动作完全重合）。「一段至少迈一步」由 `v9p-feel` 的纯函数用例守。
     const adv1 = wrap(s2.base - s1.base);
     const adv2 = wrap(s3.base - s2.base);
-    // 一段 = 迈一步：半圈左右（取消窗口会切掉一点，所以给 [0.4π, 1.2π]）
-    // v9s.55：剑盾 active 从 0.13 缩到 0.12、recovery 拉长到 0.27，取消窗口切掉的
-    // 相位多一点（实测 1.36 rad ≈ 0.43π），仍是一步的量级。
-    expect(Math.abs(adv1), `第 1→2 段推进 ${adv1.toFixed(2)}`).toBeGreaterThan(Math.PI * 0.4);
-    expect(Math.abs(adv1)).toBeLessThan(Math.PI * 1.2);
-    expect(Math.abs(adv2), `第 2→3 段推进 ${adv2.toFixed(2)}`).toBeGreaterThan(Math.PI * 0.4);
-    expect(Math.abs(adv2)).toBeLessThan(Math.PI * 1.2);
+    expect(Math.abs(adv1), `第 1→2 段推进 ${adv1.toFixed(2)}（与上一段重合）`).toBeGreaterThan(0.3);
+    expect(Math.abs(adv2), `第 2→3 段推进 ${adv2.toFixed(2)}（与上一段重合）`).toBeGreaterThan(0.3);
   });
 
   it('腿真的迈开了：每段腿角差扫过 > 1.0 rad（不是僵着不动）', () => {
@@ -136,9 +136,9 @@ describe('v9s.41 连击跨步换腿', () => {
     const { attacks } = sample((w, i) => i === 70, 160);
     const ids = [...attacks.keys()].sort((a, b) => a - b);
     expect(ids.length).toBeGreaterThanOrEqual(2);
+    // 相位被 `wrapPi` 折叠，只守「第二刀不回到第一刀的基准」。
     const adv = wrap(attacks.get(ids[1])!.base - attacks.get(ids[0])!.base);
-    expect(Math.abs(adv), `两次起手相位差 ${adv.toFixed(2)}`).toBeGreaterThan(Math.PI * 0.5);
-    expect(Math.abs(adv)).toBeLessThan(Math.PI * 1.2);
+    expect(Math.abs(adv), `两次起手相位差 ${adv.toFixed(2)}（回到了冻结相位）`).toBeGreaterThan(0.3);
   });
 
   it('换段不拽腿：换段那一帧腿角跳变 < 0.05 rad（旧版实测 0.82）', () => {

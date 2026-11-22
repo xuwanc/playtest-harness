@@ -3,7 +3,7 @@
   "core": {
     "fixedDt": 0.0166666667,
     "maxStepsPerFrame": 5,
-    "moveSpeed": 4.2,
+    "moveSpeed": 3.8,
     "sprintMultiplier": 1.75,
     "acceleration": 16,
     "friction": 14,
@@ -15,9 +15,12 @@
     "characterHeight": 1.2,
     "coyoteTime": 0.1,
     "jumpBufferTime": 0.12,
-    "strideLength": 1,
+    "strideLength": 0.9,
     "strideSpeedGain": 0.45,
     "strideSpeedCap": 1.8,
+    "gaitIntentLead": 0,
+    "gaitStandPhase": 0.56,
+    "gaitStandEnabled": true,
     "fallTolerance": 0.6,
     "spawn": {
       "x": 0,
@@ -46,6 +49,7 @@
       "triggerDeg": 50,
       "settleDeg": 8,
       "durationSec": 0.45,
+      "turnRateDeg": 260,
       "idleSpeedRatio": 0.05,
       "inputDeadZone": 0.12,
       "lookRange": 0,
@@ -58,18 +62,36 @@
       "attackMoveScale": 0.3,
       "lungeMoveScale": 0.08,
       "lungeCurve": 1.2,
+      "lungeEase": 2,
       "lungeMaxSpeed": 17,
       "settleMoveScale": 0.32,
       "cancelWindow": 0.45,
-      "minLungeScale": 0.4,
+      "minLungeScale": 0.55,
+      "shearSpan": 0.55,
       "autoCombo": true,
+      "readiness": true,
+      "drawSec": 0.34,
+      "readyHoldSec": 4,
       "weapons": {
         "sword-shield": {
+          "traits": {
+            "shield": true
+          },
           "moveMultiplier": 1,
           "windup": 0.11,
           "active": 0.12,
           "recovery": 0.27,
           "comboTimings": [
+            {
+              "windup": 0.17,
+              "active": 0.11,
+              "recovery": 0.25,
+              "recoil": 0.2,
+              "shear": 0.2,
+              "shearArc": 78,
+              "poseWindup": 0.34,
+              "poseTail": 0.585
+            },
             {
               "windup": 0.125,
               "active": 0.125,
@@ -79,17 +101,12 @@
               "windup": 0.09,
               "active": 0.125,
               "recovery": 0.285
-            },
-            {
-              "windup": 0.19,
-              "active": 0.11,
-              "recovery": 0.25
             }
           ],
           "lunge": [
+            0.95,
             0.45,
-            0.6,
-            0.95
+            0.6
           ],
           "comboCount": 3,
           "hitWindow": {
@@ -106,9 +123,9 @@
             },
             {
               "at": "active",
-              "u": 0.0,
+              "u": 0,
               "name": "blade-air",
-              "value": 1.0
+              "value": 1
             },
             {
               "at": "recovery",
@@ -121,9 +138,82 @@
             "tolDeg": 12,
             "byCombo": {
               "1": {
+                "stabU": 0.42,
                 "pts": [
                   [
-                    0.0,
+                    0,
+                    45
+                  ],
+                  [
+                    0.05,
+                    45
+                  ],
+                  [
+                    0.1,
+                    45
+                  ],
+                  [
+                    0.15,
+                    44
+                  ],
+                  [
+                    0.2,
+                    43
+                  ],
+                  [
+                    0.25,
+                    42
+                  ],
+                  [
+                    0.3,
+                    41
+                  ],
+                  [
+                    0.35,
+                    40
+                  ],
+                  [
+                    0.4,
+                    39
+                  ],
+                  [
+                    0.45,
+                    38
+                  ],
+                  [
+                    0.5,
+                    37
+                  ],
+                  [
+                    0.55,
+                    36
+                  ],
+                  [
+                    0.6,
+                    35
+                  ],
+                  [
+                    0.65,
+                    35
+                  ],
+                  [
+                    0.7,
+                    34
+                  ],
+                  [
+                    0.75,
+                    33
+                  ],
+                  [
+                    0.8,
+                    33
+                  ]
+                ]
+              },
+              "2": {
+                "pts": [
+                  [
+                    0,
                     123
                   ],
                   [
@@ -192,10 +282,10 @@
                   ]
                 ]
               },
-              "2": {
+              "3": {
                 "pts": [
                   [
-                    0.0,
+                    0,
                     -67
                   ],
                   [
@@ -263,84 +353,14 @@
                     97
                   ]
                 ]
-              },
-              "3": {
-                "stabU": 0.42,
-                "pts": [
-                  [
-                    0.0,
-                    45
-                  ],
-                  [
-                    0.05,
-                    45
-                  ],
-                  [
-                    0.1,
-                    45
-                  ],
-                  [
-                    0.15,
-                    44
-                  ],
-                  [
-                    0.2,
-                    43
-                  ],
-                  [
-                    0.25,
-                    42
-                  ],
-                  [
-                    0.3,
-                    41
-                  ],
-                  [
-                    0.35,
-                    40
-                  ],
-                  [
-                    0.4,
-                    39
-                  ],
-                  [
-                    0.45,
-                    38
-                  ],
-                  [
-                    0.5,
-                    37
-                  ],
-                  [
-                    0.55,
-                    36
-                  ],
-                  [
-                    0.6,
-                    35
-                  ],
-                  [
-                    0.65,
-                    35
-                  ],
-                  [
-                    0.7,
-                    34
-                  ],
-                  [
-                    0.75,
-                    33
-                  ],
-                  [
-                    0.8,
-                    33
-                  ]
-                ]
               }
             }
           }
         },
         "dual-swords": {
+          "traits": {
+            "offHand": "mirror"
+          },
           "moveMultiplier": 1.08,
           "windup": 0.07,
           "active": 0.1,
@@ -382,9 +402,9 @@
             },
             {
               "at": "active",
-              "u": 0.0,
+              "u": 0,
               "name": "blade-air",
-              "value": 1.0
+              "value": 1
             },
             {
               "at": "active",
@@ -403,9 +423,19 @@
             "tolDeg": 12,
             "byCombo": {
               "1": {
+                "gates": [
+                  {
+                    "uStart": 0,
+                    "uEnd": 0.6
+                  },
+                  {
+                    "uStart": 0.4,
+                    "uEnd": 1
+                  }
+                ],
                 "pts": [
                   [
-                    0.0,
+                    0,
                     150
                   ],
                   [
@@ -475,9 +505,19 @@
                 ]
               },
               "2": {
+                "gates": [
+                  {
+                    "uStart": 0,
+                    "uEnd": 0.6
+                  },
+                  {
+                    "uStart": 0.4,
+                    "uEnd": 1
+                  }
+                ],
                 "pts": [
                   [
-                    0.0,
+                    0,
                     -5
                   ],
                   [
@@ -547,9 +587,19 @@
                 ]
               },
               "3": {
+                "gates": [
+                  {
+                    "uStart": 0,
+                    "uEnd": 0.6
+                  },
+                  {
+                    "uStart": 0.4,
+                    "uEnd": 1
+                  }
+                ],
                 "pts": [
                   [
-                    0.0,
+                    0,
                     -152
                   ],
                   [
@@ -622,6 +672,17 @@
           }
         },
         "greatsword": {
+          "traits": {
+            "offHand": "grip",
+            "heavy": true,
+            "fixedHurt": "knock",
+            "finisherKnock": true,
+            "slamType": "knock",
+            "hitHeightBias": -0.05,
+            "severReach": 0.06,
+            "trailIntensity": 0.9,
+            "gripMass": 0.09
+          },
           "moveMultiplier": 0.85,
           "windup": 0.16,
           "active": 0.18,
@@ -663,15 +724,15 @@
             },
             {
               "at": "active",
-              "u": 0.0,
+              "u": 0,
               "name": "blade-air",
-              "value": 1.0
+              "value": 1
             },
             {
               "at": "recovery",
               "u": 0.45,
               "name": "foot-step",
-              "value": 1.0
+              "value": 1
             }
           ],
           "hitSweep": {
@@ -680,7 +741,7 @@
               "1": {
                 "pts": [
                   [
-                    0.0,
+                    0,
                     149
                   ],
                   [
@@ -752,7 +813,7 @@
               "2": {
                 "pts": [
                   [
-                    0.0,
+                    0,
                     -124
                   ],
                   [
@@ -824,7 +885,7 @@
               "3": {
                 "pts": [
                   [
-                    0.0,
+                    0,
                     79
                   ],
                   [
@@ -896,6 +957,9 @@
             }
           },
           "groundSlam": {
+            "combos": [
+              3
+            ],
             "slamU": 0.6,
             "radius": 2.4,
             "knockback": 0.9,
@@ -905,6 +969,10 @@
           }
         },
         "staff": {
+          "traits": {
+            "archetype": "channel",
+            "blade": false
+          },
           "moveMultiplier": 0.95,
           "windup": 0,
           "active": 0,
@@ -917,6 +985,10 @@
           "comboCount": 0
         },
         "bow": {
+          "traits": {
+            "archetype": "ranged",
+            "blade": false
+          },
           "moveMultiplier": 1,
           "windup": 0,
           "active": 0,
@@ -998,7 +1070,19 @@
         "slot": "attack",
         "weapon": "staff",
         "paramsRef": "arcane",
-        "enabled": true
+        "enabled": true,
+        "indicator": {
+          "shape": "sector",
+          "rangeKeys": [
+            "homingRange",
+            "range",
+            "reach",
+            "radius"
+          ],
+          "active": "channeling",
+          "intensity": "wave",
+          "color": "#7fb8d8"
+        }
       },
       {
         "id": "ring",
@@ -1006,7 +1090,18 @@
         "slot": "skill2",
         "weapon": "staff",
         "paramsRef": "ring",
-        "enabled": true
+        "enabled": true,
+        "indicator": {
+          "shape": "circle",
+          "rangeKeys": [
+            "radius",
+            "range",
+            "reach"
+          ],
+          "active": "rings",
+          "intensity": "static",
+          "color": "#b48cff"
+        }
       }
     ],
     "targeting": {
@@ -1036,7 +1131,22 @@
         "staff": 0.2,
         "bow": 0
       },
+      "knockbackByCombo": {
+        "sword-shield": [
+          0.32,
+          0,
+          0.4
+        ]
+      },
+      "heavyCombo": {
+        "sword-shield": [
+          1,
+          0,
+          0
+        ]
+      },
       "knockbackDecay": 9,
+      "sweepTwist": 3,
       "dummyReach": 1.8,
       "noDamageToPlayer": false,
       "dummyKnockback": 0.18,
@@ -1046,7 +1156,7 @@
         "knock": 0.1
       },
       "hitstopByWeapon": {
-        "sword-shield": 1.0,
+        "sword-shield": 1,
         "dual-swords": 0.85,
         "greatsword": 1.3,
         "staff": 1.1,
@@ -1060,26 +1170,35 @@
         "paybackBudget": 0.6
       },
       "hitstopComboFalloff": [
-        1.0,
+        1,
         0.85,
         0.72
       ],
+      "hitstopMax": 0.24,
       "damage": {
         "light": 12,
         "heavy": 18,
         "knock": 26
       },
       "damageMul": {
-        "sword-shield": 1.0,
+        "sword-shield": 1,
         "dual-swords": 0.7,
         "greatsword": 1.4,
-        "staff": 1.0,
+        "staff": 1,
         "bow": 0.9
       },
       "hitHeight": {
         "light": 0.6,
         "heavy": 0.5,
         "knock": 0.4
+      },
+      "guard": {
+        "enabled": true,
+        "weapon": "sword-shield",
+        "arcDeg": 150,
+        "stops": [
+          "light"
+        ]
       }
     },
     "separation": {
@@ -1096,9 +1215,29 @@
       "windows": {
         "roll": 0.3,
         "blink": 0.55,
-        "sprint": 0.5
+        "sprint": 0.5,
+        "engage": 0.3
       },
       "sharedCooldown": 0.85,
+      "engage": {
+        "enabled": false,
+        "gap": 1.8,
+        "ownGap": 2.6,
+        "move": "engage-charge"
+      },
+      "aerial": {
+        "enabled": true,
+        "moves": {
+          "greatsword": {
+            "move": "gs-uppercut",
+            "trigger": "jump-cancel"
+          },
+          "dual-swords": {
+            "move": "ds-dive",
+            "trigger": "air-attack"
+          }
+        }
+      },
       "triggerWhileSprinting": true,
       "search": {
         "range": 6.5,
@@ -1123,14 +1262,13 @@
             "duration": 0.34,
             "knockback": 0.7,
             "pulseInterval": 0,
-            "liftHeight": 0,
-            "freeze": 0
+            "liftHeight": 0
           }
         },
         "dual-swords": {
           "enabled": false,
           "kind": "thrust",
-          "distance": 4.2,
+          "distance": 2.6,
           "windup": 0.07,
           "active": 0.2,
           "recovery": 0.24,
@@ -1143,8 +1281,7 @@
             "duration": 0.28,
             "knockback": 0.35,
             "pulseInterval": 0,
-            "liftHeight": 0,
-            "freeze": 0
+            "liftHeight": 0
           }
         },
         "greatsword": {
@@ -1163,8 +1300,7 @@
             "duration": 0.4,
             "knockback": 0.6,
             "pulseInterval": 0.16,
-            "liftHeight": 0,
-            "freeze": 0
+            "liftHeight": 0
           }
         },
         "staff": {
@@ -1183,9 +1319,150 @@
             "duration": 0.3,
             "knockback": 0.12,
             "pulseInterval": 0.2,
-            "liftHeight": 0,
-            "freeze": 1.2
+            "liftHeight": 0
           }
+        },
+        "engage-charge": {
+          "enabled": true,
+          "kind": "engage-charge",
+          "startEvent": "engage-charge",
+          "weaponAgnostic": true,
+          "distance": 3.8,
+          "windup": 0.06,
+          "active": 0.24,
+          "recovery": 0.22,
+          "hit": {
+            "shape": "capsule",
+            "radius": 1.1,
+            "arcDeg": 70,
+            "width": 0.8,
+            "type": "heavy",
+            "duration": 0.32,
+            "knockback": 0.6,
+            "pulseInterval": 0,
+            "liftHeight": 0
+          }
+        },
+        "gs-uppercut": {
+          "enabled": true,
+          "kind": "uppercut",
+          "weaponAgnostic": true,
+          "clip": "gs.uppercut",
+          "distance": 0.9,
+          "windup": 0.2,
+          "active": 0.16,
+          "recovery": 0.26,
+          "hit": {
+            "shape": "sector",
+            "radius": 2,
+            "arcDeg": 100,
+            "width": 0.9,
+            "type": "knock",
+            "duration": 0.5,
+            "knockback": 0.5,
+            "pulseInterval": 0,
+            "liftHeight": 1.3
+          }
+        },
+        "ds-dive": {
+          "enabled": true,
+          "kind": "dive-cross",
+          "weaponAgnostic": true,
+          "clip": "ds.dive-cross",
+          "distance": 0.85,
+          "airDrop": {
+            "hover": 0,
+            "impact": -26,
+            "impactAt": 0.354
+          },
+          "windup": 0.34,
+          "active": 0.16,
+          "recovery": 0.46,
+          "hit": {
+            "shape": "circle",
+            "radius": 2.4,
+            "arcDeg": 180,
+            "width": 0.9,
+            "type": "knock",
+            "duration": 0.7,
+            "knockback": 1.45,
+            "pulseInterval": 0,
+            "liftHeight": 0.9
+          }
+        },
+        "ds-roll-cross": {
+          "enabled": true,
+          "kind": "roll-cross",
+          "weapon": "dual-swords",
+          "clip": "ds.roll-cross",
+          "distance": 1.25,
+          "windup": 0.05,
+          "active": 0.15,
+          "recovery": 0.19,
+          "hit": {
+            "shape": "capsule",
+            "radius": 1.1,
+            "arcDeg": 100,
+            "width": 0.6,
+            "type": "light",
+            "duration": 0.22,
+            "knockback": 0.08,
+            "pulseInterval": 0.055,
+            "liftHeight": 0
+          }
+        },
+        "ds-engage-pierce": {
+          "enabled": true,
+          "kind": "engage-pierce",
+          "weapon": "dual-swords",
+          "clip": "ds.engage-pierce",
+          "distance": 2.3,
+          "windup": 0.055,
+          "active": 0.17,
+          "recovery": 0.22,
+          "hit": {
+            "shape": "capsule",
+            "radius": 1.3,
+            "arcDeg": 45,
+            "width": 0.42,
+            "type": "heavy",
+            "duration": 0.3,
+            "knockback": 0.22,
+            "pulseInterval": 0,
+            "liftHeight": 0
+          }
+        },
+        "ds-sprint-weave": {
+          "enabled": true,
+          "kind": "sprint-weave",
+          "weapon": "dual-swords",
+          "clip": "ds.sprint-weave",
+          "distance": 2.7,
+          "windup": 0.06,
+          "active": 0.26,
+          "recovery": 0.22,
+          "hit": {
+            "shape": "capsule",
+            "radius": 1.5,
+            "arcDeg": 125,
+            "width": 0.7,
+            "type": "light",
+            "duration": 0.2,
+            "knockback": 0.06,
+            "pulseInterval": 0.06,
+            "liftHeight": 0
+          }
+        }
+      },
+      "movesBySource": {
+        "roll": {
+          "dual-swords": "ds-roll-cross"
+        },
+        "sprint": {
+          "dual-swords": "ds-sprint-weave"
+        },
+        "engage": {
+          "dual-swords": "ds-engage-pierce"
         }
       },
       "landing": {
@@ -1208,8 +1485,7 @@
               "duration": 0.3,
               "knockback": 0.3,
               "pulseInterval": 0,
-              "liftHeight": 0,
-              "freeze": 0
+              "liftHeight": 0
             }
           },
           "dual-swords": {
@@ -1228,8 +1504,7 @@
               "duration": 0.26,
               "knockback": 0.2,
               "pulseInterval": 0,
-              "liftHeight": 0,
-              "freeze": 0
+              "liftHeight": 0
             }
           },
           "greatsword": {
@@ -1248,16 +1523,15 @@
               "duration": 0.42,
               "knockback": 0.25,
               "pulseInterval": 0,
-              "liftHeight": 0.9,
-              "freeze": 0
+              "liftHeight": 0.9
             }
           }
         }
       }
     },
     "dash": {
-      "rollDistance": 3.2,
-      "rollDuration": 0.36,
+      "rollDistance": 2.4,
+      "rollDuration": 0.3,
       "rollCooldown": 0.7,
       "blinkDistance": 5,
       "blinkStep": 0.22,
@@ -1357,7 +1631,12 @@
       "corpse": {
         "enabled": true,
         "radius": 0.62,
-        "offset": 0.55
+        "offset": 0.55,
+        "blocking": false,
+        "pushable": true,
+        "pushAfter": 0.9,
+        "pushScale": 0.55,
+        "pushMax": 0.05
       },
       "fighters": {
         "weapons": [
@@ -1462,15 +1741,18 @@
       "pinchGain": 1,
       "maxStepRatio": 1.25,
       "wheelStep": 1.12,
-      "keyStep": 1.12
+      "keyStep": 1.12,
+      "pitchLiftDeg": 8
     },
     "links": {
       "chargeColor": "#7fd4ff",
+      "colorsByKind": {
+        "roll-cross": "#ffd27f",
+        "engage-pierce": "#c8a0ff",
+        "sprint-weave": "#7fe0c0"
+      },
       "ringRadius": 1.25,
-      "fxDuration": 0.42,
-      "leanDeg": 16,
-      "shieldPitchDeg": 42,
-      "pelvisReach": 0.12
+      "fxDuration": 0.42
     },
     "joystick": {
       "maxRadiusPx": 28,
@@ -1514,12 +1796,13 @@
       "spider": {
         "name": "蜘蛛",
         "rig": "spider",
+        "playable": false,
         "height": 0.7,
         "radius": 0.42,
         "moveSpeed": 2.6
       },
       "elder": {
-        "name": "驼背老人",
+        "name": "幻影老头",
         "height": 1.46,
         "radius": 0.26,
         "moveSpeed": 3.6,
@@ -1563,6 +1846,7 @@
           "armLength": 0.56,
           "style": {
             "sentinel": true,
+            "handGripOffset": -0.056,
             "posture": {
               "pitch": 0.14,
               "headLift": 0.6
@@ -1576,27 +1860,74 @@
           "shoe": "#454e56"
         }
       },
-      "murloc": {
-        "name": "鱼人",
-        "height": 1.16,
+      "stooped": {
+        "name": "弓背（体态样例）",
+        "height": 1.4,
+        "radius": 0.34,
+        "moveSpeed": 4.2,
+        "colors": {
+          "body": "#7f8f6a",
+          "head": "#e8d5b5",
+          "limb": "#5f6d50",
+          "shoe": "#2f3828"
+        },
+        "voxel": {
+          "headSize": 0.4,
+          "bodyWidth": 0.5,
+          "bodyHeight": 0.4,
+          "limbThickness": 0.13,
+          "legLength": 0.6,
+          "armLength": 0.56,
+          "style": {
+            "posture": {
+              "pitch": 0.62,
+              "waist": 0.28,
+              "headLift": 1,
+              "headReach": 0.06,
+              "neckDrop": 0.03,
+              "pelvisBack": 0.05,
+              "armDrop": 0.5,
+              "armDropDummy": 0.88
+            },
+            "kneeSink": 0.03,
+            "spaulder": true
+          }
+        }
+      },
+      "frog": {
+        "name": "蛙人",
+        "height": 1.14,
         "radius": 0.33,
-        "moveSpeed": 3.4,
+        "moveSpeed": 3.2,
         "voxel": {
           "headSize": 0.46,
-          "bodyWidth": 0.48,
-          "bodyHeight": 0.34,
-          "limbThickness": 0.115,
-          "legLength": 0.36,
-          "armLength": 0.52,
+          "bodyWidth": 0.46,
+          "bodyHeight": 0.26,
+          "limbThickness": 0.105,
+          "legLength": 0.42,
+          "armLength": 0.56,
           "style": {
-            "murloc": true
+            "frog": true,
+            "handGripOffset": 0.03,
+            "posture": {
+              "pitch": 0.44,
+              "waist": 0.2,
+              "headLift": 1.02,
+              "headReach": 0.1,
+              "neckDrop": 0.01,
+              "pelvisDrop": 0.1,
+              "pelvisBack": 0.01,
+              "armDrop": 0.14,
+              "maxTotal": 0.72
+            },
+            "kneeSink": 0.04
           }
         },
         "colors": {
-          "body": "#4f9c78",
-          "head": "#5fb692",
-          "limb": "#3d7f61",
-          "shoe": "#2b5d49"
+          "body": "#2fbfa6",
+          "head": "#45d6bd",
+          "limb": "#249c86",
+          "shoe": "#1b8371"
         }
       }
     },
@@ -1611,14 +1942,17 @@
       "strideGain": 0.8,
       "maxAmp": 1.35,
       "sideWeight": 0.85,
+      "stanceWidth": 0.06,
       "crossStep": 0.65,
       "kneeLift": 0.75,
+      "supportKnee": 0,
       "plantLock": 1,
       "comSway": 0.05,
       "comBob": 0.045,
       "hipLean": 0.16,
       "armSwing": 0.6,
       "stopBlendSec": 0.56,
+      "stopEnabled": true,
       "strafeHipBoost": 0.6,
       "strafeHipScale": 0.7,
       "strafeHipMaxDeg": 62,
@@ -1628,10 +1962,27 @@
       "chestYawMaxDeg": 40,
       "stopYawBlendMode": "inStop",
       "stopYawAfterSec": 0.3,
-      "turnStepEnabled": true,
+      "turnStepEnabled": false,
       "turnStepPitch": 0.5,
       "turnStepKnee": 0.35,
       "turnStepDip": 0.02,
+      "turnFeet": {
+        "enabled": true,
+        "engageDeg": 3,
+        "startDeg": 25,
+        "maxDeg": 45,
+        "stepSec": 0.18,
+        "minStepSec": 0.1,
+        "repeatSec": 0.35,
+        "speedUp": 0.75,
+        "liftM": 0.045,
+        "pivotDeg": 60,
+        "shiftM": 0.045,
+        "sinkM": 0.016,
+        "shiftSmoothSec": 0.1,
+        "kneeShare": 0.5,
+        "kneeMaxDeg": 26
+      },
       "stopStepPitch": 0,
       "stopTrailPitch": 0,
       "stopStepKnee": 0.2,
@@ -1643,6 +1994,7 @@
       "backStrafeStartDeg": 100,
       "backStrafeFullDeg": 132,
       "dirFlipSec": 0.16,
+      "dirSignDebounce": 0.1,
       "hipYawTrackRateDeg": 240,
       "hipYawBackRateDeg": 150,
       "idleStance": {
@@ -1658,10 +2010,21 @@
         "sway": 1,
         "enterSpeed": 0.18,
         "exitSpeed": 0.55,
-        "smoothing": 7
+        "smoothing": 7,
+        "relaxed": {
+          "frontPitch": 0.05,
+          "backPitch": 0.045,
+          "frontKnee": 0.018,
+          "shift": 0.055,
+          "sink": 0.014,
+          "pelvisRoll": 0.075,
+          "torsoLean": 0.088,
+          "hipYaw": 0.03
+        }
       }
     },
     "animation": {
+      "skinMerge": true,
       "attack": {
         "lowerBodyWeight": 0,
         "gaitWeight": 1,
@@ -1670,15 +2033,15 @@
           "speed": 0.35,
           "full": 1.2,
           "windup": 0.55,
-          "recovery": 1.0,
-          "settle": 1.0
+          "recovery": 1,
+          "settle": 1
         }
       },
       "stride": {
         "cycles": 1,
         "strideSpeed": 2.4,
         "strideScale": 1.3,
-        "forwardBias": 0.72,
+        "forwardBias": 0.9,
         "stepPitch": 0.55,
         "stepKnee": 0.5,
         "stepSide": 0.3,
@@ -1687,7 +2050,9 @@
         "stepReach": 0.12,
         "stepSideReach": 0.09,
         "stepDipReach": 0.035,
-        "heavyScale": 0.7
+        "heavyScale": 0.7,
+        "stepSpanM": 0.55,
+        "maxSteps": 3
       },
       "landing": {
         "enabled": true,
@@ -1708,7 +2073,7 @@
         "enabled": true,
         "swingArm": 1.45,
         "chargeArm": 0.88,
-        "runLeg": 1.0,
+        "runLeg": 1,
         "torsoGain": 0.5,
         "impactSquash": 0.2,
         "impactDecay": 11,
@@ -1717,7 +2082,7 @@
       },
       "swing": {
         "enabled": true,
-        "bodyScale": 1.0,
+        "bodyScale": 1,
         "shoulderLift": 0.055,
         "shoulderPush": 0.045,
         "shoulderIn": 0.032,
@@ -1726,8 +2091,8 @@
         "segBlendRef": 6,
         "segBlendMax": 0.14,
         "weaponScale": {
-          "greatsword": 1.0,
-          "sword-shield": 1.0,
+          "greatsword": 1,
+          "sword-shield": 1,
           "dual-swords": 0.9
         },
         "combo": {
@@ -1737,9 +2102,9 @@
             "gs.overhead"
           ],
           "sword-shield": [
+            "ss.shield-bash",
             "ss.right-left",
-            "ss.left-right",
-            "ss.shield-bash"
+            "ss.left-right"
           ],
           "dual-swords": [
             "ds.right-left",
@@ -1747,6 +2112,23 @@
             "ds.spin"
           ]
         },
+        "bowShot": {
+          "draw": "bow.draw",
+          "release": "bow.release",
+          "blend": 0.06
+        },
+        "channelClip": "staff.channel",
+        "linkClips": {
+          "uppercut": "gs.uppercut",
+          "dive-cross": "ds.dive-cross",
+          "roll-cross": "ds.roll-cross",
+          "engage-pierce": "ds.engage-pierce",
+          "sprint-weave": "ds.sprint-weave",
+          "shield-charge": "ss.shield-charge",
+          "engage-charge": "ds.engage-charge"
+        },
+        "poseIn": 0.1,
+        "poseOut": 0.16,
         "clips": {
           "ss.right-left": {
             "kind": "right-left",
@@ -1766,13 +2148,13 @@
                   "armYaw": 0.58,
                   "armRoll": 0.5,
                   "elbow": -0.95,
-                  "armLPitch": -0.7,
-                  "armLYaw": 0.14,
-                  "armLRoll": 0.28,
-                  "elbowL": -1.2,
+                  "armRPitch": -0.7,
+                  "armRYaw": 0.14,
+                  "armRRoll": 0.28,
+                  "elbowR": -1.2,
                   "rootYaw": 0.3,
                   "bladePitch": 0.38,
-                  "bladePitchOff": 0.0,
+                  "bladePitchOff": 0,
                   "bladeTwist": -1.35,
                   "bladeYaw": 0.3
                 }
@@ -1780,28 +2162,28 @@
               {
                 "t": 0.5,
                 "pose": {
-                  "bodyYaw": 0.0,
+                  "bodyYaw": 0,
                   "bodyPitch": 0.04,
                   "bodyRoll": 0.05,
-                  "pelvisX": 0.0,
+                  "pelvisX": 0,
                   "pelvisZ": 0.02,
                   "armPitch": -1.38,
-                  "armYaw": 0.0,
+                  "armYaw": 0,
                   "armRoll": 0.04,
                   "elbow": -0.22,
-                  "armLPitch": -0.92,
-                  "armLYaw": 0.08,
-                  "armLRoll": 0.2,
-                  "elbowL": -0.9,
-                  "rootYaw": 0.0,
+                  "armRPitch": -0.92,
+                  "armRYaw": 0.08,
+                  "armRRoll": 0.2,
+                  "elbowR": -0.9,
+                  "rootYaw": 0,
                   "bladePitch": 0.04,
-                  "bladePitchOff": 0.0,
+                  "bladePitchOff": 0,
                   "bladeTwist": -1.35,
-                  "bladeYaw": 0.0
+                  "bladeYaw": 0
                 }
               },
               {
-                "t": 1.0,
+                "t": 1,
                 "pose": {
                   "bodyYaw": -0.55,
                   "bodyPitch": 0.16,
@@ -1812,10 +2194,10 @@
                   "armYaw": -0.56,
                   "armRoll": -0.3,
                   "elbow": -0.08,
-                  "armLPitch": -1.08,
-                  "armLYaw": -0.04,
-                  "armLRoll": 0.08,
-                  "elbowL": -0.55,
+                  "armRPitch": -1.08,
+                  "armRYaw": -0.04,
+                  "armRRoll": 0.08,
+                  "elbowR": -0.55,
                   "rootYaw": -0.35,
                   "bladePitch": 0.08,
                   "bladePitchOff": 0.02,
@@ -1843,13 +2225,13 @@
                   "armYaw": -0.52,
                   "armRoll": -0.46,
                   "elbow": -0.98,
-                  "armLPitch": -0.82,
-                  "armLYaw": 0.1,
-                  "armLRoll": 0.24,
-                  "elbowL": -1.08,
+                  "armRPitch": -0.82,
+                  "armRYaw": 0.1,
+                  "armRRoll": 0.24,
+                  "elbowR": -1.08,
                   "rootYaw": -0.3,
                   "bladePitch": 0.1,
-                  "bladePitchOff": 0.0,
+                  "bladePitchOff": 0,
                   "bladeTwist": 1.35,
                   "bladeYaw": -0.26
                 }
@@ -1857,28 +2239,28 @@
               {
                 "t": 0.5,
                 "pose": {
-                  "bodyYaw": 0.0,
+                  "bodyYaw": 0,
                   "bodyPitch": 0.04,
                   "bodyRoll": -0.04,
-                  "pelvisX": 0.0,
+                  "pelvisX": 0,
                   "pelvisZ": 0.03,
                   "armPitch": -1.4,
-                  "armYaw": 0.0,
+                  "armYaw": 0,
                   "armRoll": 0.02,
                   "elbow": -0.2,
-                  "armLPitch": -0.9,
-                  "armLYaw": 0.06,
-                  "armLRoll": 0.18,
-                  "elbowL": -0.94,
-                  "rootYaw": 0.0,
-                  "bladePitch": 0.0,
-                  "bladePitchOff": 0.0,
+                  "armRPitch": -0.9,
+                  "armRYaw": 0.06,
+                  "armRRoll": 0.18,
+                  "elbowR": -0.94,
+                  "rootYaw": 0,
+                  "bladePitch": 0,
+                  "bladePitchOff": 0,
                   "bladeTwist": 1.35,
-                  "bladeYaw": 0.0
+                  "bladeYaw": 0
                 }
               },
               {
-                "t": 1.0,
+                "t": 1,
                 "pose": {
                   "bodyYaw": 0.55,
                   "bodyPitch": 0.16,
@@ -1889,10 +2271,10 @@
                   "armYaw": 0.54,
                   "armRoll": 0.28,
                   "elbow": -0.08,
-                  "armLPitch": -1.04,
-                  "armLYaw": 0.04,
-                  "armLRoll": 0.1,
-                  "elbowL": -0.58,
+                  "armRPitch": -1.04,
+                  "armRYaw": 0.04,
+                  "armRRoll": 0.1,
+                  "elbowR": -0.58,
                   "rootYaw": 0.35,
                   "bladePitch": 0.02,
                   "bladePitchOff": 0.02,
@@ -1934,10 +2316,10 @@
                   "pelvisX": 0.01,
                   "pelvisZ": -0.01,
                   "armPitch": -1.4,
-                  "armYaw": 0.0,
+                  "armYaw": 0,
                   "armRoll": 0.04,
                   "elbow": -0.3,
-                  "rootYaw": 0.0,
+                  "rootYaw": 0,
                   "bladePitch": 0.12,
                   "bladePitchOff": 0.1,
                   "bladeTwist": -1.55
@@ -1971,7 +2353,7 @@
                 "t": 0,
                 "ease": "in",
                 "pose": {
-                  "bodyYaw": -1.0,
+                  "bodyYaw": -1,
                   "bodyPitch": -0.1,
                   "bodyRoll": 0.18,
                   "pelvisX": -0.05,
@@ -1995,10 +2377,10 @@
                   "pelvisX": 0.01,
                   "pelvisZ": 0.01,
                   "armPitch": -1.42,
-                  "armYaw": 0.0,
+                  "armYaw": 0,
                   "armRoll": 0.02,
                   "elbow": -0.32,
-                  "rootYaw": 0.0,
+                  "rootYaw": 0,
                   "bladePitch": 0.12,
                   "bladePitchOff": 0.1,
                   "bladeTwist": 1.55
@@ -2042,7 +2424,7 @@
                   "armRoll": 0.16,
                   "elbow": -0.55,
                   "bladePitch": 1.62,
-                  "bladeTwist": 0.0
+                  "bladeTwist": 0
                 }
               },
               {
@@ -2058,7 +2440,7 @@
                   "armRoll": 0.08,
                   "elbow": -0.3,
                   "bladePitch": 0.55,
-                  "bladeTwist": 0.0
+                  "bladeTwist": 0
                 }
               },
               {
@@ -2074,7 +2456,7 @@
                   "armRoll": 0,
                   "elbow": -0.1,
                   "bladePitch": -0.75,
-                  "bladeTwist": 0.0
+                  "bladeTwist": 0
                 }
               }
             ]
@@ -2088,7 +2470,7 @@
                 "t": 0,
                 "ease": "in",
                 "pose": {
-                  "bodyYaw": 1.0,
+                  "bodyYaw": 1,
                   "bodyPitch": -0.12,
                   "bodyRoll": -0.16,
                   "pelvisX": 0.05,
@@ -2097,10 +2479,10 @@
                   "armYaw": 0.9,
                   "armRoll": 0.18,
                   "elbow": -0.45,
-                  "armLPitch": 0.5,
-                  "armLYaw": -1.0,
-                  "armLRoll": 0.12,
-                  "elbowL": -1.15,
+                  "armRPitch": 0.5,
+                  "armRYaw": -1,
+                  "armRRoll": 0.12,
+                  "elbowR": -1.15,
                   "rootYaw": 0.5,
                   "bladePitch": 0.1,
                   "bladePitchOff": 0.05,
@@ -2119,11 +2501,11 @@
                   "armYaw": -0.1,
                   "armRoll": 0.04,
                   "elbow": -0.3,
-                  "armLPitch": 0.6,
-                  "armLYaw": -1.0,
-                  "armLRoll": 0.15,
-                  "elbowL": -1.25,
-                  "rootYaw": 0.0,
+                  "armRPitch": 0.6,
+                  "armRYaw": -1,
+                  "armRRoll": 0.15,
+                  "elbowR": -1.25,
+                  "rootYaw": 0,
                   "bladePitch": 0.06,
                   "bladePitchOff": 0.05,
                   "bladeTwist": -1.55
@@ -2141,10 +2523,10 @@
                   "armYaw": -1.4,
                   "armRoll": -0.12,
                   "elbow": -0.12,
-                  "armLPitch": 0.65,
-                  "armLYaw": -0.9,
-                  "armLRoll": 0.18,
-                  "elbowL": -1.3,
+                  "armRPitch": 0.65,
+                  "armRYaw": -0.9,
+                  "armRRoll": 0.18,
+                  "elbowR": -1.3,
                   "rootYaw": -0.5,
                   "bladePitch": 0.02,
                   "bladePitchOff": 0.02,
@@ -2162,7 +2544,7 @@
                 "t": 0,
                 "ease": "in",
                 "pose": {
-                  "bodyYaw": -1.0,
+                  "bodyYaw": -1,
                   "bodyPitch": -0.1,
                   "bodyRoll": 0.18,
                   "pelvisX": -0.05,
@@ -2171,10 +2553,10 @@
                   "armYaw": -1.4,
                   "armRoll": -0.16,
                   "elbow": -0.5,
-                  "armLPitch": 0.5,
-                  "armLYaw": 1.0,
-                  "armLRoll": -0.12,
-                  "elbowL": -1.15,
+                  "armRPitch": 0.5,
+                  "armRYaw": 1,
+                  "armRRoll": -0.12,
+                  "elbowR": -1.15,
                   "rootYaw": -0.5,
                   "bladePitch": 0.1,
                   "bladePitchOff": 0.05,
@@ -2193,11 +2575,11 @@
                   "armYaw": -0.1,
                   "armRoll": 0.02,
                   "elbow": -0.32,
-                  "armLPitch": 0.6,
-                  "armLYaw": 0.9,
-                  "armLRoll": -0.15,
-                  "elbowL": -1.25,
-                  "rootYaw": 0.0,
+                  "armRPitch": 0.6,
+                  "armRYaw": 0.9,
+                  "armRRoll": -0.15,
+                  "elbowR": -1.25,
+                  "rootYaw": 0,
                   "bladePitch": 0.06,
                   "bladePitchOff": 0.05,
                   "bladeTwist": 1.55
@@ -2215,10 +2597,10 @@
                   "armYaw": 1.4,
                   "armRoll": 0.16,
                   "elbow": -0.12,
-                  "armLPitch": 0.65,
-                  "armLYaw": 0.8,
-                  "armLRoll": -0.18,
-                  "elbowL": -1.3,
+                  "armRPitch": 0.65,
+                  "armRYaw": 0.8,
+                  "armRRoll": -0.18,
+                  "elbowR": -1.3,
                   "rootYaw": 0.5,
                   "bladePitch": 0.02,
                   "bladePitchOff": 0.02,
@@ -2250,10 +2632,10 @@
                   "armYaw": 1.7,
                   "armRoll": 0.3,
                   "elbow": -0.5,
-                  "armLPitch": -1.1,
-                  "armLYaw": 0.0,
-                  "armLRoll": -0.3,
-                  "elbowL": -0.5,
+                  "armRPitch": -1.1,
+                  "armRYaw": 0,
+                  "armRRoll": -0.3,
+                  "elbowR": -0.5,
                   "bladePitch": 0.05,
                   "bladePitchOff": 0.05,
                   "bladeTwist": -1.35,
@@ -2272,10 +2654,10 @@
                   "armYaw": 2.1,
                   "armRoll": 0.45,
                   "elbow": -0.05,
-                  "armLPitch": -1.55,
-                  "armLYaw": 0.3,
-                  "armLRoll": -0.45,
-                  "elbowL": -0.05,
+                  "armRPitch": -1.55,
+                  "armRYaw": 0.3,
+                  "armRRoll": -0.45,
+                  "elbowR": -0.05,
                   "bladePitch": 0,
                   "bladePitchOff": 0,
                   "bladeTwist": -1.35,
@@ -2294,10 +2676,10 @@
                   "armYaw": 1.9,
                   "armRoll": 0.4,
                   "elbow": -0.25,
-                  "armLPitch": -1.3,
-                  "armLYaw": -0.05,
-                  "armLRoll": -0.4,
-                  "elbowL": -0.25,
+                  "armRPitch": -1.3,
+                  "armRYaw": -0.05,
+                  "armRRoll": -0.4,
+                  "elbowR": -0.25,
                   "bladePitch": 0.02,
                   "bladePitchOff": 0.02,
                   "bladeTwist": -1.35,
@@ -2308,88 +2690,1499 @@
           },
           "ss.shield-bash": {
             "kind": "bash",
-            "note": "剑盾段 3：收盾蓄力 → 左臂持盾猛前顶（臂前伸 + 肘伸直 + 身体前压 + 骨盆前冲）。bladePitchOff 反解让盾面始终正对前方",
+            "note": "剑盾段 1（起手）：持盾手（代码 armR / 局部 −X = 角色右手；armL 是持剑的左手）把盾拉回胸前 → 沿盾面法线直着顶出去（手臂前平伸 / 肘几乎伸直 / 骨盆前冲，0.40 中间帧让前推有加速度）→ 顶住一拍 → 收盾回架。v9s.174：位移全部走前向，shieldSweep 归零。v9s.176：按用户「先直推，然后右臂右旋，盾面应该朝右前方」重排 —— 顶出段（0→0.545）盾面正对前方直推（shieldFollow/Sweep/Roll 全 0，yaw≈0°）；顶住后（0.585 起）用 shieldSweep 负值把盾面转向右前方（yaw 到 −38°）、shieldRoll 正值让盾板明显侧倾（up.y 0.98→0.73），收招淡回 0。三条都是纯姿态通道，盾心 x 全程不动 —— 是「旋」不是「斜推」，绝不碰 armRRoll/armRYaw（那会把盾心甩出 0.5m，回到用户否掉的横拉）。",
             "lead": "R",
             "keys": [
               {
                 "t": 0,
-                "ease": "in",
+                "ease": "out",
                 "pose": {
-                  "bodyYaw": 0.12,
-                  "bodyPitch": -0.28,
+                  "shieldSweep": 0,
+                  "shieldFollow": 0,
+                  "bodyYaw": 0.14,
+                  "bodyPitch": -0.16,
                   "bodyRoll": -0.04,
-                  "pelvisX": 0.01,
-                  "pelvisZ": -0.08,
-                  "armPitch": 0.1,
-                  "armYaw": -0.2,
-                  "armRoll": 0.1,
-                  "elbow": -0.7,
-                  "armLPitch": -0.7,
-                  "armLYaw": 0.1,
-                  "armLRoll": 0.15,
-                  "elbowL": -0.9,
-                  "bladePitch": 0.2,
-                  "bladePitchOff": 0.1,
-                  "bladeTwist": 0.0
+                  "pelvisX": 0.02,
+                  "pelvisZ": -0.06,
+                  "armPitch": 0.12,
+                  "armYaw": -0.16,
+                  "armRoll": 0.08,
+                  "elbow": -0.62,
+                  "armRPitch": -0.52,
+                  "armRYaw": 0.22,
+                  "armRRoll": 0.16,
+                  "elbowR": -1.12,
+                  "bladePitch": 0.26,
+                  "bladePitchOff": 0.12,
+                  "bladeTwist": 0,
+                  "shieldRoll": 0
                 }
               },
               {
-                "t": 0.55,
+                "t": 0.34,
+                "ease": "in",
                 "pose": {
-                  "bodyYaw": 0.04,
-                  "bodyPitch": 0.15,
-                  "bodyRoll": 0,
+                  "shieldSweep": 0,
+                  "shieldFollow": 0,
+                  "bodyYaw": 0.32,
+                  "bodyPitch": -0.28,
+                  "bodyRoll": -0.09,
+                  "pelvisX": 0.04,
+                  "pelvisZ": -0.14,
+                  "armPitch": 0.24,
+                  "armYaw": -0.24,
+                  "armRoll": 0.1,
+                  "elbow": -0.8,
+                  "armRPitch": -0.38,
+                  "armRYaw": 0.44,
+                  "armRRoll": 0.24,
+                  "elbowR": -1.3,
+                  "bladePitch": 0.34,
+                  "bladePitchOff": 0.22,
+                  "bladeTwist": 0,
+                  "shieldRoll": 0
+                }
+              },
+              {
+                "t": 0.4,
+                "ease": "linear",
+                "pose": {
+                  "shieldSweep": 0,
+                  "shieldFollow": 0,
+                  "bodyYaw": -0.02,
+                  "bodyPitch": 0.02,
+                  "bodyRoll": 0.06,
                   "pelvisX": 0,
-                  "pelvisZ": 0.08,
-                  "armPitch": 0.2,
+                  "pelvisZ": 0.04,
+                  "armPitch": 0.16,
                   "armYaw": -0.15,
-                  "armRoll": 0.05,
+                  "armRoll": 0.06,
+                  "elbow": -0.66,
+                  "armRPitch": -1.05,
+                  "armRYaw": 0.24,
+                  "armRRoll": 0.1,
+                  "elbowR": -0.55,
+                  "bladePitch": 0.3,
+                  "bladePitchOff": 0.16,
+                  "bladeTwist": 0,
+                  "shieldRoll": 0
+                }
+              },
+              {
+                "t": 0.46,
+                "ease": "in",
+                "pose": {
+                  "shieldSweep": 0,
+                  "shieldFollow": 0,
+                  "bodyYaw": -0.15,
+                  "bodyPitch": 0.14,
+                  "bodyRoll": 0.14,
+                  "pelvisX": -0.03,
+                  "pelvisZ": 0.12,
+                  "armPitch": 0.06,
+                  "armYaw": -0.04,
+                  "armRoll": 0.02,
+                  "elbow": -0.5,
+                  "armRPitch": -1.55,
+                  "armRYaw": 0.46,
+                  "armRRoll": -0.02,
+                  "elbowR": -0.22,
+                  "bladePitch": 0.18,
+                  "bladePitchOff": 0.02,
+                  "bladeTwist": 0,
+                  "shieldRoll": 0
+                }
+              },
+              {
+                "t": 0.545,
+                "ease": "out",
+                "pose": {
+                  "shieldSweep": 0,
+                  "shieldFollow": 0,
+                  "bodyYaw": -0.2,
+                  "bodyPitch": 0.2,
+                  "bodyRoll": 0.22,
+                  "pelvisX": -0.05,
+                  "pelvisZ": 0.25,
+                  "armPitch": 0.2,
+                  "armYaw": 0.1,
+                  "armRoll": 0,
+                  "elbow": -0.58,
+                  "armRPitch": -1.48,
+                  "armRYaw": 0.36,
+                  "armRRoll": -0.06,
+                  "elbowR": -0.28,
+                  "bladePitch": 0.06,
+                  "bladePitchOff": -0.08,
+                  "bladeTwist": 0,
+                  "shieldRoll": 0
+                }
+              },
+              {
+                "t": 0.585,
+                "ease": "out",
+                "pose": {
+                  "shieldSweep": -0.1,
+                  "shieldFollow": 0,
+                  "bodyYaw": -0.24,
+                  "bodyPitch": 0.22,
+                  "bodyRoll": 0.24,
+                  "pelvisX": -0.05,
+                  "pelvisZ": 0.26,
+                  "armPitch": 0.2,
+                  "armYaw": 0.11,
+                  "armRoll": 0,
                   "elbow": -0.6,
-                  "armLPitch": -1.1,
-                  "armLYaw": 0.05,
-                  "armLRoll": 0.1,
-                  "elbowL": -0.45,
+                  "armRPitch": -1.4,
+                  "armRYaw": 0.32,
+                  "armRRoll": -0.06,
+                  "elbowR": -0.34,
+                  "bladePitch": 0.05,
+                  "bladePitchOff": -0.08,
+                  "bladeTwist": 0,
+                  "shieldRoll": 0.1
+                }
+              },
+              {
+                "t": 0.62,
+                "ease": "linear",
+                "pose": {
+                  "shieldSweep": -0.22,
+                  "shieldFollow": 0,
+                  "bodyYaw": -0.3,
+                  "bodyPitch": 0.3,
+                  "bodyRoll": 0.23,
+                  "pelvisX": 0,
+                  "pelvisZ": 0.255,
+                  "armPitch": 0.22,
+                  "armYaw": 0.02,
+                  "armRoll": 0.01,
+                  "elbow": -0.62,
+                  "armRPitch": -1.42,
+                  "armRYaw": 0.28,
+                  "armRRoll": -0.04,
+                  "elbowR": -0.4,
+                  "bladePitch": 0.08,
+                  "bladePitchOff": -0.06,
+                  "bladeTwist": 0,
+                  "shieldRoll": 0.22
+                }
+              },
+              {
+                "t": 0.64,
+                "ease": "linear",
+                "pose": {
+                  "shieldSweep": -0.3,
+                  "shieldFollow": 0,
+                  "bodyYaw": -0.36,
+                  "bodyPitch": 0.26,
+                  "bodyRoll": 0.22,
+                  "pelvisX": 0.025,
+                  "pelvisZ": 0.245,
+                  "armPitch": 0.24,
+                  "armYaw": -0.04,
+                  "armRoll": 0.02,
+                  "elbow": -0.65,
+                  "armRPitch": -1.38,
+                  "armRYaw": 0.24,
+                  "armRRoll": -0.02,
+                  "elbowR": -0.44,
+                  "bladePitch": 0.1,
+                  "bladePitchOff": -0.04,
+                  "bladeTwist": 0,
+                  "shieldRoll": 0.3
+                }
+              },
+              {
+                "t": 0.66,
+                "ease": "linear",
+                "pose": {
+                  "shieldSweep": -0.36,
+                  "shieldFollow": 0,
+                  "bodyYaw": -0.42,
+                  "bodyPitch": 0.2,
+                  "bodyRoll": 0.2,
+                  "pelvisX": 0.045,
+                  "pelvisZ": 0.225,
+                  "armPitch": 0.26,
+                  "armYaw": -0.12,
+                  "armRoll": 0.04,
+                  "elbow": -0.7,
+                  "armRPitch": -1.34,
+                  "armRYaw": 0.2,
+                  "armRRoll": 0.02,
+                  "elbowR": -0.48,
+                  "bladePitch": 0.14,
+                  "bladePitchOff": 0,
+                  "bladeTwist": -0.3,
+                  "shieldRoll": 0.36
+                }
+              },
+              {
+                "t": 0.68,
+                "ease": "linear",
+                "pose": {
+                  "shieldSweep": -0.4,
+                  "shieldFollow": 0,
+                  "bodyYaw": -0.46,
+                  "bodyPitch": 0.14,
+                  "bodyRoll": 0.18,
+                  "pelvisX": 0.06,
+                  "pelvisZ": 0.2,
+                  "armPitch": 0.28,
+                  "armYaw": -0.19,
+                  "armRoll": 0.06,
+                  "elbow": -0.74,
+                  "armRPitch": -1.3,
+                  "armRYaw": 0.17,
+                  "armRRoll": 0.05,
+                  "elbowR": -0.52,
+                  "bladePitch": 0.17,
+                  "bladePitchOff": 0.02,
+                  "bladeTwist": -0.45,
+                  "shieldRoll": 0.4
+                }
+              },
+              {
+                "t": 0.7,
+                "ease": "linear",
+                "pose": {
+                  "shieldSweep": -0.42,
+                  "shieldFollow": 0,
+                  "bodyYaw": -0.49,
+                  "bodyPitch": 0.1,
+                  "bodyRoll": 0.17,
+                  "pelvisX": 0.072,
+                  "pelvisZ": 0.175,
+                  "armPitch": 0.3,
+                  "armYaw": -0.26,
+                  "armRoll": 0.08,
+                  "elbow": -0.78,
+                  "armRPitch": -1.26,
+                  "armRYaw": 0.14,
+                  "armRRoll": 0.08,
+                  "elbowR": -0.55,
+                  "bladePitch": 0.2,
+                  "bladePitchOff": 0.04,
+                  "bladeTwist": -0.6,
+                  "shieldRoll": 0.42
+                }
+              },
+              {
+                "t": 0.72,
+                "ease": "linear",
+                "pose": {
+                  "shieldSweep": -0.42,
+                  "shieldFollow": 0,
+                  "bodyYaw": -0.51,
+                  "bodyPitch": 0.06,
+                  "bodyRoll": 0.16,
+                  "pelvisX": 0.08,
+                  "pelvisZ": 0.145,
+                  "armPitch": 0.31,
+                  "armYaw": -0.31,
+                  "armRoll": 0.09,
+                  "elbow": -0.82,
+                  "armRPitch": -1.22,
+                  "armRYaw": 0.11,
+                  "armRRoll": 0.09,
+                  "elbowR": -0.58,
+                  "bladePitch": 0.22,
+                  "bladePitchOff": 0.06,
+                  "bladeTwist": -0.75,
+                  "shieldRoll": 0.42
+                }
+              },
+              {
+                "t": 0.76,
+                "ease": "linear",
+                "pose": {
+                  "shieldSweep": -0.4,
+                  "shieldFollow": 0,
+                  "bodyYaw": -0.53,
+                  "bodyPitch": 0.02,
+                  "bodyRoll": 0.14,
+                  "pelvisX": 0.085,
+                  "pelvisZ": 0.095,
+                  "armPitch": 0.32,
+                  "armYaw": -0.38,
+                  "armRoll": 0.11,
+                  "elbow": -0.86,
+                  "armRPitch": -1.15,
+                  "armRYaw": 0.12,
+                  "armRRoll": 0.11,
+                  "elbowR": -0.62,
+                  "bladePitch": 0.24,
+                  "bladePitchOff": 0.07,
+                  "bladeTwist": -0.9,
+                  "shieldRoll": 0.4
+                }
+              },
+              {
+                "t": 0.8,
+                "ease": "linear",
+                "pose": {
+                  "shieldSweep": -0.32,
+                  "shieldFollow": 0,
+                  "bodyYaw": -0.52,
+                  "bodyPitch": 0,
+                  "bodyRoll": 0.11,
+                  "pelvisX": 0.085,
+                  "pelvisZ": 0.05,
+                  "armPitch": 0.32,
+                  "armYaw": -0.42,
+                  "armRoll": 0.12,
+                  "elbow": -0.88,
+                  "armRPitch": -1.08,
+                  "armRYaw": 0.16,
+                  "armRRoll": 0.12,
+                  "elbowR": -0.66,
+                  "bladePitch": 0.23,
+                  "bladePitchOff": 0.07,
+                  "bladeTwist": -0.95,
+                  "shieldRoll": 0.32
+                }
+              },
+              {
+                "t": 0.85,
+                "ease": "inOut",
+                "pose": {
+                  "shieldSweep": -0.22,
+                  "shieldFollow": 0,
+                  "bodyYaw": -0.46,
+                  "bodyPitch": 0,
+                  "bodyRoll": 0.08,
+                  "pelvisX": 0.075,
+                  "pelvisZ": 0.02,
+                  "armPitch": 0.29,
+                  "armYaw": -0.38,
+                  "armRoll": 0.1,
+                  "elbow": -0.86,
+                  "armRPitch": -1.02,
+                  "armRYaw": 0.14,
+                  "armRRoll": 0.1,
+                  "elbowR": -0.7,
+                  "bladePitch": 0.2,
+                  "bladePitchOff": 0.05,
+                  "bladeTwist": -0.8,
+                  "shieldRoll": 0.22
+                }
+              },
+              {
+                "t": 0.9,
+                "ease": "inOut",
+                "pose": {
+                  "shieldSweep": -0.12,
+                  "shieldFollow": 0,
+                  "bodyYaw": -0.36,
+                  "bodyPitch": 0.04,
+                  "bodyRoll": 0.04,
+                  "pelvisX": 0.05,
+                  "pelvisZ": 0.01,
+                  "armPitch": 0.22,
+                  "armYaw": -0.24,
+                  "armRoll": 0.06,
+                  "elbow": -0.76,
+                  "armRPitch": -0.97,
+                  "armRYaw": 0.1,
+                  "armRRoll": 0.08,
+                  "elbowR": -0.72,
+                  "bladePitch": 0.16,
+                  "bladePitchOff": 0.03,
+                  "bladeTwist": -0.5,
+                  "shieldRoll": 0.12
+                }
+              },
+              {
+                "t": 0.95,
+                "ease": "inOut",
+                "pose": {
+                  "shieldSweep": -0.05,
+                  "shieldFollow": 0,
+                  "bodyYaw": -0.2,
+                  "bodyPitch": 0.06,
+                  "bodyRoll": 0.02,
+                  "pelvisX": 0.02,
+                  "pelvisZ": 0.005,
+                  "armPitch": 0.12,
+                  "armYaw": -0.1,
+                  "armRoll": 0.03,
+                  "elbow": -0.6,
+                  "armRPitch": -0.94,
+                  "armRYaw": 0.05,
+                  "armRRoll": 0.06,
+                  "elbowR": -0.72,
                   "bladePitch": 0.1,
                   "bladePitchOff": 0.02,
-                  "bladeTwist": 0.0
+                  "bladeTwist": -0.2,
+                  "shieldRoll": 0.05
+                }
+              },
+              {
+                "t": 1,
+                "pose": {
+                  "shieldSweep": 0,
+                  "shieldFollow": 0,
+                  "bodyYaw": 0,
+                  "bodyPitch": 0.08,
+                  "bodyRoll": 0.02,
+                  "pelvisX": 0,
+                  "pelvisZ": 0.04,
+                  "armPitch": 0.06,
+                  "armYaw": 0,
+                  "armRoll": 0,
+                  "elbow": -0.52,
+                  "armRPitch": -0.92,
+                  "armRYaw": 0,
+                  "armRRoll": 0.06,
+                  "elbowR": -0.72,
+                  "bladePitch": 0.06,
+                  "bladePitchOff": 0.02,
+                  "bladeTwist": 0,
+                  "shieldRoll": 0
+                }
+              }
+            ]
+          },
+          "gs.uppercut": {
+            "kind": "uppercut",
+            "note": "大剑上挑（jump-cancel）：起跳低位沉剑 → 上升途中慢蓄力 → 顶点瞬间剑尖过顶、躯干后仰送肩（顶点钉在跳跃最高点，t=0.54×0.62s≈0.33s）→ 滞空顶住一拍 → 落地收势",
+            "lead": "R",
+            "keys": [
+              {
+                "t": 0,
+                "ease": "out",
+                "pose": {
+                  "bodyYaw": 0.1,
+                  "bodyPitch": 0.16,
+                  "bodyRoll": -0.05,
+                  "pelvisX": 0.02,
+                  "pelvisZ": -0.02,
+                  "armPitch": 0.2,
+                  "armYaw": -0.08,
+                  "armRoll": 0.08,
+                  "elbow": -0.38,
+                  "bladePitch": -0.45,
+                  "bladeTwist": 0
+                }
+              },
+              {
+                "t": 0.18,
+                "ease": "inOut",
+                "pose": {
+                  "bodyYaw": 0.3,
+                  "bodyPitch": 0.58,
+                  "bodyRoll": -0.12,
+                  "pelvisX": 0.06,
+                  "pelvisZ": -0.12,
+                  "armPitch": 0.46,
+                  "armYaw": -0.2,
+                  "armRoll": 0.18,
+                  "elbow": -0.66,
+                  "bladePitch": -1.28,
+                  "bladeTwist": 0
+                }
+              },
+              {
+                "t": 0.36,
+                "ease": "in",
+                "pose": {
+                  "bodyYaw": 0.12,
+                  "bodyPitch": 0.16,
+                  "bodyRoll": -0.02,
+                  "pelvisX": 0.01,
+                  "pelvisZ": 0.02,
+                  "armPitch": -0.95,
+                  "armYaw": -0.22,
+                  "armRoll": 0.14,
+                  "elbow": -0.44,
+                  "bladePitch": 0.12,
+                  "bladeTwist": 0
+                }
+              },
+              {
+                "t": 0.5,
+                "ease": "out",
+                "pose": {
+                  "bodyYaw": -0.16,
+                  "bodyPitch": -0.62,
+                  "bodyRoll": 0.1,
+                  "pelvisX": -0.04,
+                  "pelvisZ": 0.22,
+                  "armPitch": -2.08,
+                  "armYaw": -0.3,
+                  "armRoll": 0.08,
+                  "elbow": -0.08,
+                  "bladePitch": 1.9,
+                  "bladeTwist": 0
+                }
+              },
+              {
+                "t": 0.68,
+                "ease": "inOut",
+                "pose": {
+                  "bodyYaw": -0.14,
+                  "bodyPitch": -0.55,
+                  "bodyRoll": 0.09,
+                  "pelvisX": -0.03,
+                  "pelvisZ": 0.2,
+                  "armPitch": -2.02,
+                  "armYaw": -0.29,
+                  "armRoll": 0.08,
+                  "elbow": -0.1,
+                  "bladePitch": 1.72,
+                  "bladeTwist": 0
+                }
+              },
+              {
+                "t": 0.86,
+                "ease": "inOut",
+                "pose": {
+                  "bodyYaw": -0.13,
+                  "bodyPitch": -0.52,
+                  "bodyRoll": 0.08,
+                  "pelvisX": -0.03,
+                  "pelvisZ": 0.19,
+                  "armPitch": -1.98,
+                  "armYaw": -0.28,
+                  "armRoll": 0.08,
+                  "elbow": -0.12,
+                  "bladePitch": 1.62,
+                  "bladeTwist": 0
+                }
+              },
+              {
+                "t": 1,
+                "pose": {
+                  "bodyYaw": 0.02,
+                  "bodyPitch": -0.04,
+                  "bodyRoll": 0,
+                  "pelvisX": 0,
+                  "pelvisZ": 0.03,
+                  "armPitch": -1.02,
+                  "armYaw": -0.2,
+                  "armRoll": 0.04,
+                  "elbow": -0.32,
+                  "bladePitch": 0.4,
+                  "bladeTwist": 0
+                }
+              }
+            ]
+          },
+          "ds.dive-cross": {
+            "kind": "dive-cross",
+            "note": "双刀俯冲砍（air-attack）：滞空期 hover=0 真停一拍（windup 0.34s），双刀交叉、两手压到对侧肩、刀自然斜上、收腿蜷缩蓄势 → windup 结束以 -26 m/s 猛砸；落地同帧快进到冲击帧（impactAt=0.354×0.96s≈0.34s），双臂横向炸开、躯干折到最深的展开姿势在此后约 0.26s 内保持不动（t 0.354→0.62 同一姿势）→ 起身收势。展开必须靠 armYaw **反号外摆**：手臂 rest 沿 −Y 垂下，肩是 YXZ，roll 先转、yaw 最后水平摆——蓄势期的交叉 yaw 不撤掉的话，走完三步手的横向分量几乎为 0，正面试拍双臂仍贴着身。",
+            "lead": "R",
+            "keys": [
+              {
+                "t": 0,
+                "ease": "out",
+                "pose": {
+                  "bodyYaw": 0,
+                  "bodyPitch": 0.06,
+                  "bodyRoll": 0,
+                  "pelvisX": 0,
+                  "pelvisZ": 0,
+                  "armPitch": -0.92,
+                  "armYaw": -0.68,
+                  "armRoll": 0.14,
+                  "elbow": -0.86,
+                  "armRPitch": -0.92,
+                  "armRYaw": 0.68,
+                  "armRRoll": -0.14,
+                  "elbowR": -0.86,
+                  "bladePitch": 0.18,
+                  "bladePitchOff": 0.18,
+                  "bladeTwist": 0,
+                  "hipR": -0.55,
+                  "hipL": -0.35,
+                  "kneeR": 0.8,
+                  "kneeL": 0.62
+                }
+              },
+              {
+                "t": 0.23,
+                "ease": "in",
+                "pose": {
+                  "bodyYaw": 0,
+                  "bodyPitch": 0.42,
+                  "bodyRoll": 0,
+                  "pelvisX": 0,
+                  "pelvisZ": -0.04,
+                  "armPitch": -1.16,
+                  "armYaw": -1.24,
+                  "armRoll": 0.48,
+                  "elbow": -1.55,
+                  "armRPitch": -1.16,
+                  "armRYaw": 1.24,
+                  "armRRoll": -0.48,
+                  "elbowR": -1.55,
+                  "bladePitch": 0.56,
+                  "bladePitchOff": 0.56,
+                  "bladeTwist": -0.26,
+                  "hipR": -1.38,
+                  "hipL": -1.12,
+                  "kneeR": 1.58,
+                  "kneeL": 1.32
+                }
+              },
+              {
+                "t": 0.354,
+                "ease": "out",
+                "pose": {
+                  "bodyYaw": 0,
+                  "bodyPitch": 0.95,
+                  "bodyRoll": 0,
+                  "pelvisX": 0,
+                  "pelvisZ": 0.17,
+                  "armPitch": -1.05,
+                  "armYaw": 1,
+                  "armRoll": 0.2,
+                  "elbow": -0.04,
+                  "armRPitch": -1.05,
+                  "armRYaw": -1,
+                  "armRRoll": -0.2,
+                  "elbowR": -0.04,
+                  "bladePitch": -1.32,
+                  "bladePitchOff": -1.32,
+                  "bladeTwist": -0.55,
+                  "hipR": 0.22,
+                  "hipL": -0.18,
+                  "kneeR": 0.35,
+                  "kneeL": 0.15
+                }
+              },
+              {
+                "t": 0.62,
+                "ease": "inOut",
+                "pose": {
+                  "bodyYaw": 0,
+                  "bodyPitch": 0.99,
+                  "bodyRoll": 0,
+                  "pelvisX": 0,
+                  "pelvisZ": 0.19,
+                  "armPitch": -1.02,
+                  "armYaw": 0.97,
+                  "armRoll": 0.18,
+                  "elbow": -0.1,
+                  "armRPitch": -1.02,
+                  "armRYaw": -0.97,
+                  "armRRoll": -0.18,
+                  "elbowR": -0.1,
+                  "bladePitch": -1.28,
+                  "bladePitchOff": -1.28,
+                  "bladeTwist": -0.52,
+                  "hipR": 0.2,
+                  "hipL": -0.16,
+                  "kneeR": 0.38,
+                  "kneeL": 0.18
+                }
+              },
+              {
+                "t": 1,
+                "ease": "inOut",
+                "pose": {
+                  "bodyYaw": 0,
+                  "bodyPitch": 0.16,
+                  "bodyRoll": 0,
+                  "pelvisX": 0,
+                  "pelvisZ": 0.03,
+                  "armPitch": -0.82,
+                  "armYaw": -0.52,
+                  "armRoll": 0.16,
+                  "elbow": -0.34,
+                  "armRPitch": -0.82,
+                  "armRYaw": 0.52,
+                  "armRRoll": -0.16,
+                  "elbowR": -0.34,
+                  "bladePitch": -0.04,
+                  "bladePitchOff": -0.04,
+                  "bladeTwist": -1.2,
+                  "hipR": -0.04,
+                  "hipL": -0.08,
+                  "kneeR": 0.16,
+                  "kneeL": 0.12
+                }
+              }
+            ]
+          },
+          "ds.roll-cross": {
+            "kind": "roll-cross",
+            "note": "双刀翻滚后情景技 · 回身交叉斩：翻滚起身顺势把躯干拧到 −0.62（蓄），active 反向拧过零到 +0.55 把双刀交叉甩开（动力来自腰 + 屈肘，不是整个人平移），收势回架。双脉冲对应左右两把刀。",
+            "lead": "R",
+            "keys": [
+              {
+                "t": 0,
+                "ease": "out",
+                "pose": {
+                  "bodyYaw": -0.42,
+                  "bodyPitch": 0.18,
+                  "bodyRoll": 0,
+                  "pelvisX": 0,
+                  "pelvisZ": -0.1,
+                  "armPitch": -0.85,
+                  "armYaw": -0.7,
+                  "armRoll": 0.1,
+                  "elbow": -0.95,
+                  "armRPitch": -0.85,
+                  "armRYaw": 0.7,
+                  "armRRoll": -0.1,
+                  "elbowR": -0.95,
+                  "rootYaw": 0,
+                  "bladePitch": 0.35,
+                  "bladePitchOff": 0.35,
+                  "bladeTwist": -0.8
+                }
+              },
+              {
+                "t": 0.28,
+                "ease": "inOut",
+                "pose": {
+                  "bodyYaw": -0.62,
+                  "bodyPitch": 0.12,
+                  "bodyRoll": 0,
+                  "pelvisX": 0,
+                  "pelvisZ": -0.04,
+                  "armPitch": -1.1,
+                  "armYaw": 0.75,
+                  "armRoll": 0.16,
+                  "elbow": -0.7,
+                  "armRPitch": -1.1,
+                  "armRYaw": -0.75,
+                  "armRRoll": -0.16,
+                  "elbowR": -0.7,
+                  "rootYaw": 0,
+                  "bladePitch": 0.22,
+                  "bladePitchOff": 0.22,
+                  "bladeTwist": -1.2
+                }
+              },
+              {
+                "t": 0.52,
+                "ease": "in",
+                "pose": {
+                  "bodyYaw": 0.55,
+                  "bodyPitch": -0.06,
+                  "bodyRoll": 0.14,
+                  "pelvisX": 0,
+                  "pelvisZ": 0.12,
+                  "armPitch": -1.35,
+                  "armYaw": -1.25,
+                  "armRoll": 0.22,
+                  "elbow": -0.12,
+                  "armRPitch": -1.35,
+                  "armRYaw": 1.25,
+                  "armRRoll": -0.22,
+                  "elbowR": -0.12,
+                  "rootYaw": 0,
+                  "bladePitch": -0.9,
+                  "bladePitchOff": -0.9,
+                  "bladeTwist": -1.4
+                }
+              },
+              {
+                "t": 0.72,
+                "ease": "inOut",
+                "pose": {
+                  "bodyYaw": 0.22,
+                  "bodyPitch": 0.04,
+                  "bodyRoll": 0.05,
+                  "pelvisX": 0,
+                  "pelvisZ": 0.04,
+                  "armPitch": -1.05,
+                  "armYaw": -0.6,
+                  "armRoll": 0.12,
+                  "elbow": -0.45,
+                  "armRPitch": -1.05,
+                  "armRYaw": 0.6,
+                  "armRRoll": -0.12,
+                  "elbowR": -0.45,
+                  "rootYaw": 0,
+                  "bladePitch": -0.3,
+                  "bladePitchOff": -0.3,
+                  "bladeTwist": -1.3
                 }
               },
               {
                 "t": 1,
                 "pose": {
                   "bodyYaw": 0,
-                  "bodyPitch": 0.5,
-                  "bodyRoll": 0.02,
+                  "bodyPitch": 0.02,
+                  "bodyRoll": 0,
+                  "pelvisX": 0,
+                  "pelvisZ": 0,
+                  "armPitch": -0.9,
+                  "armYaw": 0.5,
+                  "armRoll": 0.1,
+                  "elbow": -0.35,
+                  "armRPitch": -0.9,
+                  "armRYaw": -0.5,
+                  "armRRoll": -0.1,
+                  "elbowR": -0.35,
+                  "rootYaw": 0,
+                  "bladePitch": -0.05,
+                  "bladePitchOff": -0.05,
+                  "bladeTwist": -1.2
+                }
+              }
+            ]
+          },
+          "ds.engage-pierce": {
+            "kind": "engage-pierce",
+            "note": "双刀接敌情景技 · 接影双刺：中距离锁到目标后一步贴上（Core 冲到 stopDistance 前停住），落点即双刀前指（剑身仰角 +1.25，刃尖朝前，不是横挥），重心前压 pelvisZ +0.18 把两记短刺送出去，第二记带一点同侧拧身；窄角重击、收招不拖沓。",
+            "lead": "R",
+            "keys": [
+              {
+                "t": 0,
+                "ease": "out",
+                "pose": {
+                  "bodyYaw": 0,
+                  "bodyPitch": 0.22,
+                  "bodyRoll": 0,
+                  "pelvisX": 0,
+                  "pelvisZ": -0.06,
+                  "armPitch": -1.35,
+                  "armYaw": 0.12,
+                  "armRoll": 0.06,
+                  "elbow": -0.25,
+                  "armRPitch": -1.35,
+                  "armRYaw": -0.12,
+                  "armRRoll": -0.06,
+                  "elbowR": -0.25,
+                  "rootYaw": 0,
+                  "bladePitch": 1.25,
+                  "bladePitchOff": 1.25,
+                  "bladeTwist": 0
+                }
+              },
+              {
+                "t": 0.25,
+                "ease": "in",
+                "pose": {
+                  "bodyYaw": 0,
+                  "bodyPitch": 0.3,
+                  "bodyRoll": 0,
                   "pelvisX": 0,
                   "pelvisZ": 0.18,
-                  "armPitch": 0.25,
-                  "armYaw": -0.1,
-                  "armRoll": 0,
-                  "elbow": -0.5,
-                  "armLPitch": -1.55,
-                  "armLYaw": 0,
-                  "armLRoll": 0.05,
-                  "elbowL": -0.05,
-                  "bladePitch": 0.05,
-                  "bladePitchOff": 0,
-                  "bladeTwist": 0.0
+                  "armPitch": -1.6,
+                  "armYaw": 0.04,
+                  "armRoll": 0.08,
+                  "elbow": -0.05,
+                  "armRPitch": -1.6,
+                  "armRYaw": -0.04,
+                  "armRRoll": -0.08,
+                  "elbowR": -0.05,
+                  "rootYaw": 0,
+                  "bladePitch": 1.45,
+                  "bladePitchOff": 1.45,
+                  "bladeTwist": 0
+                }
+              },
+              {
+                "t": 0.5,
+                "ease": "inOut",
+                "pose": {
+                  "bodyYaw": 0.28,
+                  "bodyPitch": 0.2,
+                  "bodyRoll": 0,
+                  "pelvisX": 0,
+                  "pelvisZ": 0.14,
+                  "armPitch": -1.45,
+                  "armYaw": -0.45,
+                  "armRoll": 0.1,
+                  "elbow": -0.18,
+                  "armRPitch": -1.45,
+                  "armRYaw": 0.45,
+                  "armRRoll": -0.1,
+                  "elbowR": -0.18,
+                  "rootYaw": 0,
+                  "bladePitch": 1.1,
+                  "bladePitchOff": 1.1,
+                  "bladeTwist": -0.15
+                }
+              },
+              {
+                "t": 0.78,
+                "ease": "inOut",
+                "pose": {
+                  "bodyYaw": 0.1,
+                  "bodyPitch": 0.08,
+                  "bodyRoll": 0,
+                  "pelvisX": 0,
+                  "pelvisZ": 0.05,
+                  "armPitch": -1.1,
+                  "armYaw": 0.3,
+                  "armRoll": 0.08,
+                  "elbow": -0.45,
+                  "armRPitch": -1.1,
+                  "armRYaw": -0.3,
+                  "armRRoll": -0.08,
+                  "elbowR": -0.45,
+                  "rootYaw": 0,
+                  "bladePitch": 0.45,
+                  "bladePitchOff": 0.45,
+                  "bladeTwist": -0.6
+                }
+              },
+              {
+                "t": 1,
+                "pose": {
+                  "bodyYaw": 0,
+                  "bodyPitch": 0.02,
+                  "bodyRoll": 0,
+                  "pelvisX": 0,
+                  "pelvisZ": 0,
+                  "armPitch": -0.9,
+                  "armYaw": 0.5,
+                  "armRoll": 0.1,
+                  "elbow": -0.35,
+                  "armRPitch": -0.9,
+                  "armRYaw": -0.5,
+                  "armRRoll": -0.1,
+                  "elbowR": -0.35,
+                  "rootYaw": 0,
+                  "bladePitch": -0.05,
+                  "bladePitchOff": -0.05,
+                  "bladeTwist": -1.2
+                }
+              }
+            ]
+          },
+          "ds.sprint-weave": {
+            "kind": "sprint-weave",
+            "note": "双刀长跑情景技 · 疾风连斩：低身前倾起手，右刀横扫 → 左刀反扫（bodyYaw 从 −0.30 交替到 +0.35，rootYaw 跟着换脚）→ 双刀交叉收 → 回架。宽扇 + 多脉冲，靠段数堆伤害，不靠单发重击。",
+            "lead": "R",
+            "keys": [
+              {
+                "t": 0,
+                "ease": "out",
+                "pose": {
+                  "bodyYaw": -0.3,
+                  "bodyPitch": 0.2,
+                  "bodyRoll": 0,
+                  "pelvisX": 0,
+                  "pelvisZ": -0.05,
+                  "armPitch": -1.2,
+                  "armYaw": 0.95,
+                  "armRoll": 0.16,
+                  "elbow": -0.4,
+                  "armRPitch": -0.8,
+                  "armRYaw": -0.6,
+                  "armRRoll": -0.12,
+                  "elbowR": -0.9,
+                  "rootYaw": 0.3,
+                  "bladePitch": 0.1,
+                  "bladePitchOff": 0.1,
+                  "bladeTwist": -1.55
+                }
+              },
+              {
+                "t": 0.3,
+                "ease": "inOut",
+                "pose": {
+                  "bodyYaw": 0.05,
+                  "bodyPitch": 0.12,
+                  "bodyRoll": -0.08,
+                  "pelvisX": 0,
+                  "pelvisZ": 0.06,
+                  "armPitch": -1.45,
+                  "armYaw": -1.35,
+                  "armRoll": 0.2,
+                  "elbow": -0.12,
+                  "armRPitch": -0.95,
+                  "armRYaw": -0.75,
+                  "armRRoll": -0.14,
+                  "elbowR": -0.8,
+                  "rootYaw": 0,
+                  "bladePitch": -0.15,
+                  "bladePitchOff": -0.15,
+                  "bladeTwist": -1.55
+                }
+              },
+              {
+                "t": 0.55,
+                "ease": "inOut",
+                "pose": {
+                  "bodyYaw": 0.35,
+                  "bodyPitch": 0.1,
+                  "bodyRoll": 0.1,
+                  "pelvisX": 0,
+                  "pelvisZ": 0.1,
+                  "armPitch": -1,
+                  "armYaw": -0.7,
+                  "armRoll": 0.14,
+                  "elbow": -0.55,
+                  "armRPitch": -1.5,
+                  "armRYaw": 1.3,
+                  "armRRoll": -0.2,
+                  "elbowR": -0.12,
+                  "rootYaw": -0.25,
+                  "bladePitch": -0.2,
+                  "bladePitchOff": -0.2,
+                  "bladeTwist": -1.55
+                }
+              },
+              {
+                "t": 0.8,
+                "ease": "inOut",
+                "pose": {
+                  "bodyYaw": 0.1,
+                  "bodyPitch": 0.04,
+                  "bodyRoll": 0.04,
+                  "pelvisX": 0,
+                  "pelvisZ": 0.03,
+                  "armPitch": -1.05,
+                  "armYaw": 0.5,
+                  "armRoll": 0.1,
+                  "elbow": -0.7,
+                  "armRPitch": -1.05,
+                  "armRYaw": -0.5,
+                  "armRRoll": -0.1,
+                  "elbowR": -0.7,
+                  "rootYaw": 0,
+                  "bladePitch": 0.1,
+                  "bladePitchOff": 0.1,
+                  "bladeTwist": -1.35
+                }
+              },
+              {
+                "t": 1,
+                "pose": {
+                  "bodyYaw": 0,
+                  "bodyPitch": 0.02,
+                  "bodyRoll": 0,
+                  "pelvisX": 0,
+                  "pelvisZ": 0,
+                  "armPitch": -0.9,
+                  "armYaw": 0.5,
+                  "armRoll": 0.1,
+                  "elbow": -0.35,
+                  "armRPitch": -0.9,
+                  "armRYaw": -0.5,
+                  "armRRoll": -0.1,
+                  "elbowR": -0.35,
+                  "rootYaw": 0,
+                  "bladePitch": -0.05,
+                  "bladePitchOff": -0.05,
+                  "bladeTwist": -1.2
+                }
+              }
+            ]
+          },
+          "bow.draw": {
+            "kind": "bow-draw",
+            "note": "弓 · 拉弓（蓄力段）：持弓臂（右手）抬起锁定，拉弦臂（左手）把弦往耳后拉。t 直接吃 Core 的 `combat.charge` —— 0 = 刚起手、1 = 拉满，`maxChargeTime` 秒推满后定格等松手。由 v0.9.334 从 `writeChargePose` 的硬编码角度烘焙：持弓臂 −1.25 / 肘 −0.15 / 拉弦臂 0.35→0.65 / 肘 −1.15 / 躯干偏航 −0.22。**只写 x 轴**：y / z 留给步态摆臂，写进来会把「斜拉到耳后」压成「贴着身体拉」。与 `bow.release` 写**同一组通道**，释放时的姿态混合才能逐通道插值。",
+            "lead": "R",
+            "keys": [
+              {
+                "t": 0,
+                "ease": "linear",
+                "pose": {
+                  "bodyYaw": -0.22,
+                  "armPitch": -1.25,
+                  "elbow": -0.15,
+                  "armRPitch": 0.35,
+                  "elbowR": -1.15
+                }
+              },
+              {
+                "t": 1,
+                "ease": "linear",
+                "pose": {
+                  "bodyYaw": -0.22,
+                  "armPitch": -1.25,
+                  "elbow": -0.15,
+                  "armRPitch": 0.65,
+                  "elbowR": -1.15
+                }
+              }
+            ]
+          },
+          "bow.release": {
+            "kind": "bow-release",
+            "note": "弓 · 撒放与后摇：弦弹回、持弓臂顶到最前，然后随收招回位。t 直接吃 `combat.attackProgress`（不是阶段曲线），关键帧按 `swingCurve` 的拐点烘焙：0~0.22 手还没动（0.9）、0.22~0.42 顶到最前（0.9→0.1）、0.42~0.5 定住、0.5~1 回位（0.1→0.9）。由 v0.9.334 从 `applyCombatPose` 的 ranged 分支逐位烘焙（持弓臂 −1.2 / 肘 −0.15 / 拉弦臂见上 / 肘 −0.3）。躯干偏航恒 0：那条分支进门前已经把 `attack.base` 清零，释放段本来就没有躯干项；写成 −0.22 会让箭的朝向偏 0.22 rad（实测）。**首帧就是撒放后的姿态**：没续满就松手时 `writeBowShot` 会用 0.06s 短过渡把「拉到一半的姿势」混到这一帧，所以弦是从当前位置弹回，而不是先补满再弹。与 `bow.draw` 写同一组通道。",
+            "lead": "R",
+            "keys": [
+              {
+                "t": 0,
+                "ease": "linear",
+                "pose": {
+                  "bodyYaw": 0,
+                  "armPitch": -1.2,
+                  "elbow": -0.15,
+                  "armRPitch": 0.9,
+                  "elbowR": -0.3
+                }
+              },
+              {
+                "t": 0.22,
+                "ease": "linear",
+                "pose": {
+                  "bodyYaw": 0,
+                  "armPitch": -1.2,
+                  "elbow": -0.15,
+                  "armRPitch": 0.9,
+                  "elbowR": -0.3
+                }
+              },
+              {
+                "t": 0.42,
+                "ease": "linear",
+                "pose": {
+                  "bodyYaw": 0,
+                  "armPitch": -1.2,
+                  "elbow": -0.15,
+                  "armRPitch": 0.1,
+                  "elbowR": -0.3
+                }
+              },
+              {
+                "t": 0.5,
+                "ease": "linear",
+                "pose": {
+                  "bodyYaw": 0,
+                  "armPitch": -1.2,
+                  "elbow": -0.15,
+                  "armRPitch": 0.1,
+                  "elbowR": -0.3
+                }
+              },
+              {
+                "t": 1,
+                "ease": "linear",
+                "pose": {
+                  "bodyYaw": 0,
+                  "armPitch": -1.2,
+                  "elbow": -0.15,
+                  "armRPitch": 0.9,
+                  "elbowR": -0.3
+                }
+              }
+            ]
+          },
+          "ds.engage-charge": {
+            "kind": "engage-charge",
+            "note": "接敌冲锋 · 压身冲撞：与盾冲同一条通用曲线的双刀版（更轻的上身、斜挎的副手），同样由 v0.9.332 从兜底烘焙而来。**数值是作者值**：实际角 = 此处 × weaponScale(0.9)，与其它派生招剪辑同一套口径（见 `applyLinkClipPose`）。",
+            "lead": "R",
+            "keys": [
+              {
+                "t": 0,
+                "ease": "linear",
+                "pose": {
+                  "bodyPitch": -0.1085983,
+                  "pelvisZ": 0,
+                  "armPitch": -0.05,
+                  "armYaw": 0,
+                  "armRoll": 0.1777778,
+                  "elbow": -0.6666667,
+                  "armRPitch": 0.1184038,
+                  "armRYaw": 0,
+                  "armRRoll": -0.1777778,
+                  "elbowR": -0.5811111
+                }
+              },
+              {
+                "t": 0.07777778,
+                "ease": "linear",
+                "pose": {
+                  "bodyPitch": 0,
+                  "pelvisZ": 0,
+                  "armPitch": -0.1666667,
+                  "armYaw": 0,
+                  "armRoll": 0.1777778,
+                  "elbow": -0.6666667,
+                  "armRPitch": -0.1666667,
+                  "armRYaw": 0,
+                  "armRRoll": -0.1777778,
+                  "elbowR": -0.6666667
+                }
+              },
+              {
+                "t": 0.3,
+                "ease": "linear",
+                "pose": {
+                  "bodyPitch": 0.3102808,
+                  "pelvisZ": 0.1333333,
+                  "armPitch": -0.5,
+                  "armYaw": 0,
+                  "armRoll": 0.1777778,
+                  "elbow": -0.6666667,
+                  "armRPitch": -0.9811537,
+                  "armRYaw": 0,
+                  "armRRoll": -0.1777778,
+                  "elbowR": -0.9111111
+                }
+              },
+              {
+                "t": 0.7,
+                "ease": "linear",
+                "pose": {
+                  "bodyPitch": 0.3102808,
+                  "pelvisZ": 0.1333333,
+                  "armPitch": -0.5,
+                  "armYaw": 0,
+                  "armRoll": 0.1777778,
+                  "elbow": -0.6666667,
+                  "armRPitch": -0.9811537,
+                  "armRYaw": 0,
+                  "armRRoll": -0.1777778,
+                  "elbowR": -0.9111111
+                }
+              },
+              {
+                "t": 1,
+                "ease": "linear",
+                "pose": {
+                  "bodyPitch": 0,
+                  "pelvisZ": 0,
+                  "armPitch": -0.1666667,
+                  "armYaw": 0,
+                  "armRoll": 0.1777778,
+                  "elbow": -0.6666667,
+                  "armRPitch": -0.1666667,
+                  "armRYaw": 0,
+                  "armRRoll": -0.1777778,
+                  "elbowR": -0.6666667
+                }
+              }
+            ]
+          },
+          "ss.shield-charge": {
+            "kind": "shield-charge",
+            "note": "剑盾派生招 · 盾冲：起手先把盾收一下（q=−0.35，反向前倾蓄力）→ q 在 t=0.078 穿过 0，骨盆开始前压 → 0.3 满前倾（躯干 16°、盾臂前顶 42°、骨盆前移 0.12m）→ 0.7 起收，1.0 回到持械站姿。四个关键帧之外多一帧 t=0.078，因为骨盆吃的是 max(0,q)（前倾之前不许后坐），那是曲线上唯一一个额外拐点。本剪辑由 v0.9.332 从 `applyLinkPose` 的通用前倾兜底逐位烘焙而来，改角度直接改这里。幅度吃 `weaponScale`（剑盾 = 1），所以数值就是实际弧度。",
+            "lead": "R",
+            "keys": [
+              {
+                "t": 0,
+                "ease": "linear",
+                "pose": {
+                  "bodyPitch": -0.0977384,
+                  "pelvisZ": 0,
+                  "armPitch": -0.015,
+                  "armYaw": 0,
+                  "armRoll": 0.1,
+                  "elbow": -0.306,
+                  "armRPitch": -0.1934366,
+                  "armRYaw": 0,
+                  "armRRoll": 0.1,
+                  "elbowR": -0.763
+                }
+              },
+              {
+                "t": 0.07777778,
+                "ease": "linear",
+                "pose": {
+                  "bodyPitch": 0,
+                  "pelvisZ": 0,
+                  "armPitch": -0.12,
+                  "armYaw": 0,
+                  "armRoll": 0.1,
+                  "elbow": -0.306,
+                  "armRPitch": -0.45,
+                  "armRYaw": 0,
+                  "armRRoll": 0.1,
+                  "elbowR": -0.84
+                }
+              },
+              {
+                "t": 0.3,
+                "ease": "linear",
+                "pose": {
+                  "bodyPitch": 0.2792527,
+                  "pelvisZ": 0.12,
+                  "armPitch": -0.42,
+                  "armYaw": 0,
+                  "armRoll": 0.1,
+                  "elbow": -0.306,
+                  "armRPitch": -1.1830383,
+                  "armRYaw": 0,
+                  "armRRoll": 0.1,
+                  "elbowR": -1.06
+                }
+              },
+              {
+                "t": 0.7,
+                "ease": "linear",
+                "pose": {
+                  "bodyPitch": 0.2792527,
+                  "pelvisZ": 0.12,
+                  "armPitch": -0.42,
+                  "armYaw": 0,
+                  "armRoll": 0.1,
+                  "elbow": -0.306,
+                  "armRPitch": -1.1830383,
+                  "armRYaw": 0,
+                  "armRRoll": 0.1,
+                  "elbowR": -1.06
+                }
+              },
+              {
+                "t": 1,
+                "ease": "linear",
+                "pose": {
+                  "bodyPitch": 0,
+                  "pelvisZ": 0,
+                  "armPitch": -0.12,
+                  "armYaw": 0,
+                  "armRoll": 0.1,
+                  "elbow": -0.306,
+                  "armRPitch": -0.45,
+                  "armRYaw": 0,
+                  "armRRoll": 0.1,
+                  "elbowR": -0.84
+                }
+              }
+            ]
+          },
+          "staff.channel": {
+            "kind": "staff-channel",
+            "note": "法杖引导 · 持续姿态：左手抬到肩前托住（−1.05 / 肘 −0.35），右手低一点引（−0.45 / 肘 −0.2），躯干向持杖侧偏 7°（−0.12）。单帧剪辑 —— 引导是一段「持续状态」而不是「动作」，没有起点终点；将来若要做起手 / 收手的过渡，在这里加帧即可，调用点不用改。**只写 x 轴**：y / z 留给步态摆臂（与 `bow.draw` 同一条约定）。由 v0.9.337 从 `writeChannelPose` 的五个魔数逐位搬来。",
+            "lead": "R",
+            "keys": [
+              {
+                "t": 0,
+                "ease": "linear",
+                "pose": {
+                  "bodyYaw": -0.12,
+                  "armPitch": -0.45,
+                  "elbow": -0.2,
+                  "armRPitch": -1.05,
+                  "elbowR": -0.35
                 }
               }
             ]
           }
+        }
+      },
+      "sheathe": {
+        "enabled": true,
+        "drawSec": 0.34,
+        "stowSec": 0.45,
+        "outward": 0.46,
+        "grabIK": true,
+        "grabFrac": 0.42,
+        "grabMaxStretch": 1.18,
+        "sway": {
+          "enabled": true,
+          "maxDeg": 6,
+          "gain": 0.02,
+          "hz": 1.7,
+          "damp": 0.32,
+          "speedRef": 2
         },
-        "poseIn": 0.1,
-        "poseOut": 0.16
+        "anchors": {
+          "sword-shield": {
+            "right": {
+              "slot": "hipL",
+              "pos": [
+                -0.02,
+                0,
+                0.02
+              ],
+              "rotDeg": [
+                -142,
+                0,
+                5
+              ]
+            },
+            "left": {
+              "slot": "back",
+              "pos": [
+                0.02,
+                -0.07,
+                -0.03
+              ],
+              "rotDeg": [
+                0,
+                180,
+                12
+              ]
+            }
+          },
+          "dual-swords": {
+            "right": {
+              "slot": "hipL",
+              "pos": [
+                -0.015,
+                0,
+                0.02
+              ],
+              "rotDeg": [
+                -142,
+                0,
+                7
+              ]
+            },
+            "left": {
+              "slot": "hipR",
+              "pos": [
+                0.015,
+                0,
+                0.02
+              ],
+              "rotDeg": [
+                -142,
+                0,
+                -7
+              ]
+            }
+          },
+          "greatsword": {
+            "right": {
+              "slot": "back",
+              "pos": [
+                0.1,
+                0.22,
+                -0.04
+              ],
+              "rotDeg": [
+                0,
+                0,
+                155
+              ]
+            }
+          },
+          "staff": {
+            "right": {
+              "slot": "back",
+              "pos": [
+                0.2,
+                0,
+                -0.01
+              ],
+              "rotDeg": [
+                -26,
+                0,
+                20
+              ]
+            }
+          },
+          "bow": {
+            "left": {
+              "slot": "back",
+              "pos": [
+                0.12,
+                0,
+                -0.03
+              ],
+              "rotDeg": [
+                0,
+                0,
+                8
+              ]
+            }
+          }
+        }
       },
       "stance": {
         "sword-shield": {
           "armSwing": 0.85,
-          "armR": {
+          "armL": {
             "pitch": -0.12,
             "roll": 0.1,
             "elbow": -0.15
           },
-          "armL": {
+          "armR": {
             "pitch": -0.45,
             "roll": 0.1,
             "elbow": -0.75
@@ -2399,46 +4192,65 @@
           "blend": 0.22
         },
         "dual-swords": {
-          "armSwing": 1.0,
-          "armR": {
+          "armSwing": 1,
+          "armL": {
             "pitch": -0.15,
             "roll": 0.16,
             "elbow": -0.45
           },
-          "armL": {
+          "armR": {
             "pitch": -0.15,
             "roll": -0.16,
             "elbow": -0.45
           },
-          "torsoYaw": 0.0,
+          "torsoYaw": 0,
           "bladePitchDeg": -12,
           "bladePitchOffDeg": -8,
           "blend": 0.22
         },
         "greatsword": {
           "armSwing": 0.45,
-          "armR": {
-            "pitch": -0.3,
-            "roll": 0.05,
-            "elbow": -0.55
-          },
           "armL": {
+            "pitch": -1,
+            "roll": 0.15,
+            "yaw": -0.35,
+            "elbow": -0.6
+          },
+          "armR": {
             "pitch": -0.2,
             "roll": -0.1,
             "elbow": -0.65
           },
           "torsoPitch": 0.04,
-          "bladePitchDeg": -30,
-          "blend": 0.26
+          "torsoYaw": 0.25,
+          "torsoRoll": 0.3,
+          "bladePitchDeg": 28,
+          "bladeYawDeg": 58,
+          "blend": 0.26,
+          "armReachRef": 0.42,
+          "move": {
+            "armSwing": 0.1,
+            "armL": {
+              "pitch": -0.98,
+              "roll": 0.22,
+              "yaw": -0.42,
+              "elbow": -0.6
+            },
+            "torsoPitch": 0.06,
+            "torsoYaw": 0.24,
+            "torsoRoll": 0.24,
+            "bladePitchDeg": 30,
+            "bladeYawDeg": 56
+          }
         },
         "staff": {
           "armSwing": 0.6,
-          "armR": {
+          "armL": {
             "pitch": -0.1,
             "roll": 0.06,
             "elbow": -0.35
           },
-          "armL": {
+          "armR": {
             "pitch": 0.02,
             "roll": -0.08,
             "elbow": -0.15
@@ -2448,12 +4260,12 @@
         },
         "bow": {
           "armSwing": 0.55,
-          "armL": {
+          "armR": {
             "pitch": -0.15,
             "roll": -0.1,
             "elbow": -0.2
           },
-          "armR": {
+          "armL": {
             "pitch": 0.02,
             "elbow": -0.25
           },
@@ -2475,22 +4287,67 @@
         "chainBlend": 0.58
       }
     },
+    "weapons": {
+      "greatsword": {
+        "tipLag": true,
+        "bladeSmear": true
+      }
+    },
     "weaponMount": {
-      "swordPitchDeg": 68,
-      "swordYawDeg": 16,
-      "greatswordPitchDeg": 58,
-      "greatswordYawDeg": 10,
-      "staffPitchDeg": 16,
-      "shieldPitchDeg": 70,
-      "bowPitchDeg": 6,
-      "twoHandInsetX": 0.15,
-      "twoHandGripY": -0.1,
+      "defaults": {
+        "oneHand": {
+          "mainPitchDeg": 68,
+          "offPitchDeg": 68,
+          "insetX": 0,
+          "cantDeg": 10,
+          "yawDeg": 16,
+          "socket": "free"
+        },
+        "heavy": {
+          "mainPitchDeg": 58,
+          "offPitchDeg": 58,
+          "cantDeg": 0,
+          "yawDeg": 10
+        },
+        "ranged": {
+          "mainPitchDeg": 0,
+          "offPitchDeg": 6,
+          "socket": "lock-torso-pitch"
+        },
+        "channel": {
+          "mainPitchDeg": 16,
+          "offPitchDeg": 0
+        },
+        "shield": {
+          "offPitchDeg": 70
+        },
+        "twoHand": {
+          "insetX": 0.15
+        }
+      },
+      "twoHandGripY": -0.175,
+      "twoHandGripYCombat": -0.1,
       "twoHandMaxStretch": 1.3,
       "twoHandMinGrip": 0.62,
       "twoHandGripStart": 1.02,
       "twoHandSlideRate": 9,
-      "swordCantDeg": 10,
-      "greatswordCantDeg": 0
+      "tipLag": {
+        "maxDeg": 12,
+        "tau": 0.012
+      },
+      "bladeSmear": {
+        "enabled": true,
+        "maxLen": 0.3,
+        "speedRef": 6,
+        "tau": 0.05,
+        "releaseTau": 0.04,
+        "alongExp": 1.35,
+        "backExp": 1.9,
+        "bladeStartY": 0.16,
+        "bladeEndY": 0.92,
+        "baseRatio": 0.1,
+        "fade": 0.72
+      }
     },
     "weaponWrist": {
       "enabled": true,
@@ -2503,20 +4360,55 @@
     },
     "lean": {
       "accelGain": 0.02,
-      "turnGain": 0.05,
+      "sideAccelGain": 0.05,
       "maxForwardDeg": 13,
       "maxSideDeg": 11,
+      "maxBackDeg": 6,
       "smoothing": 8,
       "pelvisTiltGain": 0.35,
+      "headRollFollow": 0.7,
+      "sideCohesionSmoothing": 2.9,
+      "sideCohesionMax": 0.5,
       "pelvisShift": 0.018,
-      "moveCrouch": 0.035,
-      "crouchSmoothing": 8
+      "pelvisPivot": 0.4,
+      "pelvisPivotRoll": 1,
+      "leanLegGain": 0.45,
+      "moveCrouchM": 0.045,
+      "moveCrouchDeadzone": 0.2,
+      "moveCrouchRefSpeed": 1.2,
+      "crouchSmoothing": 8,
+      "speedPitchDeg": 9,
+      "speedPitchDeadzone": 0.22,
+      "speedPitchRef": 1.75,
+      "speedPitchBackScale": 0.5,
+      "speedSideScale": 1
     },
     "ik": {
       "enabled": true,
-      "weight": 0.9,
+      "positionLock": true,
+      "weight": 1,
       "attackScale": 0.65,
-      "maxCorrectionDeg": 70
+      "maxCorrectionDeg": 70,
+      "pelvisDropM": 0.05,
+      "footSwing": {
+        "enabled": true,
+        "lowDeg": 8,
+        "fullDeg": 28,
+        "highDeg": 65,
+        "maxDeg": 105,
+        "minSpeed": 0.35,
+        "decel": 14,
+        "maxCorrectionM": 0.18,
+        "maxTargetStepM": 0.04,
+        "stepOutM": 0.05,
+        "stepOutSec": 0.22,
+        "stepOutLiftM": 0.07,
+        "stepOutReachM": 0.2
+      },
+      "handFloor": {
+        "enabled": true,
+        "marginM": 0.012
+      }
     },
     "dash": {
       "rollColor": "#bfe8ff",
@@ -2545,27 +4437,49 @@
       "abdomen": {
         "upperPitch": 0.85,
         "upperRoll": 0.5,
-        "upperYaw": 0.12,
-        "fold": 0.42,
+        "upperYaw": 0.3,
+        "fold": 0.55,
         "shift": 0.26,
         "drop": 0.14,
         "back": 0.16,
         "knee": 0.9,
         "hip": 0.42,
-        "arm": 0.5
+        "arm": 0.5,
+        "headPitch": 0.12,
+        "headYaw": 0.12
       },
       "shoulder": {
-        "upperPitch": 1.0,
-        "upperRoll": 1.0,
-        "upperYaw": 0.55,
+        "upperPitch": 1,
+        "upperRoll": 1,
+        "upperYaw": 0.8,
         "fold": 0,
         "shift": 0.34,
         "drop": 0.07,
         "back": 0.09,
         "knee": 0.42,
         "hip": 0.2,
-        "arm": -0.35
-      }
+        "arm": -0.35,
+        "headPitch": 0.35,
+        "headYaw": 0.4
+      },
+      "head": {
+        "upperPitch": 0.7,
+        "upperRoll": 0.7,
+        "upperYaw": 0.5,
+        "fold": 0,
+        "shift": 0.22,
+        "drop": 0.05,
+        "back": 0.06,
+        "knee": 0.3,
+        "hip": 0.15,
+        "arm": -0.2,
+        "headPitch": 0.95,
+        "headYaw": 0.7
+      },
+      "armAsymScale": 0.5,
+      "stepScale": 0.12,
+      "wobbleAmp": 0.14,
+      "waistYawShare": 0.35
     },
     "groundRing": {
       "playerRadiusFactor": 2.3,
@@ -2618,10 +4532,7 @@
       "boltShapeY": 0.42,
       "boltShapeZ": 0.85,
       "boltGlowScale": 1.6,
-      "boltTrailScale": 2.2,
-      "slashEnabled": false,
-      "slashThickness": 0.075,
-      "slashGlowOpacity": 0.34
+      "boltTrailScale": 2.2
     },
     "weaponTrail": {
       "enabled": true,
@@ -2632,16 +4543,20 @@
       "color": "#8fd0ff",
       "intensity": 0.42,
       "tipBoost": 0.35,
-      "pulseDecay": 14
+      "pulseDecay": 14,
+      "smooth": 0.7,
+      "subdiv": 3
     },
     "afterimage": {
       "enabled": true,
-      "maxGhosts": 5,
-      "spawnInterval": 0.09,
-      "spacing": 0.22,
-      "life": 0.32,
+      "alwaysOn": true,
+      "castShadow": false,
+      "maxGhosts": 8,
+      "spawnInterval": 0.1,
+      "spacing": 0.3,
+      "life": 0.62,
       "minMove": 0.012,
-      "baseOpacity": 0.3,
+      "baseOpacity": 0.18,
       "fadeExp": 1.8,
       "tint": "keep",
       "color": "#9fdcff",
@@ -2653,7 +4568,7 @@
       "fragmentStart": 0.35,
       "fragmentSpin": 0.6,
       "depthMode": "lit",
-      "behindBias": 0.06,
+      "behindBias": 0.09,
       "brightness": 0.7
     },
     "rtAfterimage": {
@@ -2670,11 +4585,21 @@
       "resolutionScale": 0.35,
       "updateStride": 2,
       "worldScale": true,
-      "refDistance": 0
+      "refDistance": 0,
+      "occlusionClip": true
     },
     "hitstop": {
       "enabled": true,
       "duration": 0.07
+    },
+    "combatGesture": {
+      "_note": "苍翼式出招区手势（2026-11-21）。右手在屏幕右侧单击普攻、长按蓄力、划动抬手朝划向翻滚（混合朝向：喂 Core 的拖拽 aim 最高优先级，移动/静止都成立）。翻滚用划动而非双击——双击首下 tap 会先出普攻进攻击态、吞掉第二下的翻滚。双轨并存：实体按钮继续可用；enabled=false 时本模块零贡献、逐字节不变。",
+      "enabled": true,
+      "splitX": 0.55,
+      "aimSlopPx": 16,
+      "doubleTapMs": 350,
+      "longPressMs": 450,
+      "aimHoldMs": 180
     },
     "lab": {
       "enabled": true,
@@ -2705,7 +4630,6 @@
         "#b58fe0",
         "#e26d6d"
       ],
-      "attackArcColor": "#ff6b5e",
       "fighterColors": [
         {
           "body": "#c85a4a",
@@ -2728,7 +4652,7 @@
         "holdSec": 0.55,
         "sinkSec": 0.38,
         "riseSec": 0.42,
-        "fallDeg": 84,
+        "fallDeg": 90,
         "sinkDepth": 1.05,
         "physics": {
           "enabled": true,
@@ -2740,7 +4664,12 @@
           "restVel": 0.45,
           "slide": 1.1,
           "slideDamp": 5.5
-        }
+        },
+        "limp": {
+          "enabled": true,
+          "scale": 1
+        },
+        "pivotUp": 0.15
       },
       "sever": {
         "enabled": true,
@@ -2749,7 +4678,53 @@
         "kick": 0.85,
         "kickBase": 0.75,
         "friction": 0.86,
-        "lifeSec": 2.5
+        "lifeSec": 2.5,
+        "ragdoll": {
+          "enabled": true,
+          "iterations": 2,
+          "drag": 0.6
+        },
+        "lift": 1.6,
+        "liftPower": 1.3,
+        "tumble": 1,
+        "shove": {
+          "enabled": true,
+          "scale": 0.9,
+          "minSpeed": 0.8,
+          "cooldown": 0.4
+        }
+      },
+      "looks": {
+        "enabled": true,
+        "pool": [
+          {
+            "type": "standard",
+            "weight": 4
+          },
+          {
+            "type": "tall",
+            "weight": 2
+          },
+          {
+            "type": "elder",
+            "weight": 1
+          },
+          {
+            "type": "sentinel",
+            "weight": 2
+          }
+        ],
+        "scale": {
+          "height": 0.1,
+          "width": 0.12,
+          "depth": 0.08
+        },
+        "pose": {
+          "pitch": 0.1,
+          "yaw": 0.16,
+          "armOut": 0.12
+        },
+        "rerollOnRespawn": true
       }
     },
     "blood": {
@@ -2760,7 +4735,7 @@
       "dropLife": 0.46,
       "dropSize": 0.07,
       "spraySpeed": 2.1,
-      "sprayLift": 2.0,
+      "sprayLift": 2,
       "spread": 0.7,
       "gravity": 12,
       "mistLife": 0.15,
@@ -2775,6 +4750,67 @@
       "enabled": true,
       "lift": 0.12
     },
+    "damageNumbers": {
+      "enabled": true,
+      "pool": 16,
+      "life": 0.72,
+      "rise": 26,
+      "jitter": 6,
+      "scatter": 46,
+      "fontSize": 17,
+      "color": "#cdd6d8",
+      "fatalColor": "#d9a08e",
+      "stroke": "#2a1408",
+      "strokeWidth": 0,
+      "opacity": 0.62,
+      "fontWeight": 500,
+      "popScale": 1.08,
+      "fatalScale": 1.12,
+      "shadow": "0 0 3px rgba(8,14,18,0.55),0 1px 2px rgba(8,14,18,0.35)"
+    },
+    "audio": {
+      "enabled": true,
+      "volume": 0.5,
+      "throttleMs": 45,
+      "gains": {
+        "blade-air": 0.8,
+        "hit": 1,
+        "hitstop": 0.9,
+        "foot-step": 0.35,
+        "jumped": 0.5,
+        "landed": 0.6,
+        "attack-start": 0.5,
+        "arrow-shot": 0.6,
+        "projectile-fire": 0.5,
+        "arcane-wave": 0.55,
+        "ring-place": 0.55,
+        "ring-pulse": 0.6,
+        "ground-slam": 0.9,
+        "dummy-death": 0.8,
+        "weapon-change": 0.45,
+        "blocked": 0.6,
+        "combo-reset": 0.3,
+        "charge-release": 0.6,
+        "dummy-attack": 0.4,
+        "player-hurt": 0.55,
+        "dummy-revive": 0.35,
+        "roll": 0.45,
+        "blink": 0.5,
+        "dash-ready": 0.25,
+        "link-start": 0.5,
+        "link-hit": 0.7,
+        "link-end": 0.3,
+        "channel-start": 0.4,
+        "channel-end": 0.35,
+        "charge-start": 0.3,
+        "arrow-land": 0.4,
+        "grass-cut": 0.3,
+        "break": 0.5,
+        "weapon-draw": 0.45,
+        "weapon-sheathe": 0.4,
+        "engage-charge": 0.6
+      }
+    },
     "balance": {
       "enabled": true,
       "reactionTime": 0.18,
@@ -2786,22 +4822,51 @@
       "counterBoost": 1.6
     },
     "render": {
-      "_note": "v9s.62 质量档：移动端 webview（微信 X5 / WKWebView）默认降一档，避免周期性丢 WebGL 上下文导致「卡几秒」",
+      "_note": "v9s.62 质量档：移动端 webview（微信 X5 / WKWebView）默认降一档，避免周期性丢 WebGL 上下文导致「卡几秒」；v9s.266 阴影 2048→1024、PCFSoft→PCF、每 2 帧刷一次（见 three-scene 的 shadowMap 注释与 docs/systems/render-perf.md）",
       "antialias": true,
       "dprMax": 2,
       "shadow": true,
-      "shadowMapSize": 2048,
+      "shadowMapSize": 1024,
       "mobile": {
         "antialias": false,
         "dprMax": 1.5,
         "shadow": true,
-        "shadowMapSize": 1024
+        "shadowMapSize": 768
       },
-      "degradeOnContextLoss": true
+      "degradeOnContextLoss": true,
+      "ao": {
+        "_note": "v9s.267 实时屏幕空间 AO（半分辨率 + 自适应降档）。主场景是深色低明度材质，AO 收益低而成本真实 —— 默认关闭，要看效果用 ?aoLab=1 或 ?ao=1。性能要点：全分辨率全屏 pass 只有 2 个（主渲 + 终局合成），AO/降噪都在半分辨率且用 R8 单通道；掉帧时自适应把 AO 分辨率降到 0.4/0.33。",
+        "enabled": false,
+        "radius": 0.8,
+        "distanceExponent": 1,
+        "thickness": 0.8,
+        "distanceFallOff": 1,
+        "scale": 3,
+        "samples": 20,
+        "intensity": 0.7,
+        "denoiseRadius": 4,
+        "denoiseSamples": 12,
+        "toneMapping": "none",
+        "exposure": 1,
+        "fxaa": true,
+        "disableOnMobile": true,
+        "disableOnDegrade": true,
+        "adaptive": true
+      },
+      "plotPalettes": {
+        "_note": "v9s.266 白盒试验场：深色低明度材质上 AO 只能把暗部再压暗，肉眼读不出接触阴影；换浅色面才能验收 AO 到底做对没有。key = config/plots 的地块 id，只影响该地块足迹内的几何。",
+        "zz-ao-lab": {
+          "ground": "#b9bec7",
+          "step": "#d8d3c8",
+          "wall": "#dde2e8",
+          "lintel": "#d0c6b6",
+          "obstacle": "#c9beb0"
+        }
+      }
     },
     "renderInterp": {
-      "enabled": true,
-      "yawSmoothMs": 35
+      "yawSmoothMs": 35,
+      "stepSmoothMs": 55
     },
     "groundSlam": {
       "enabled": true,
@@ -2810,6 +4875,73 @@
       "delay": 0.09,
       "outerScale": 1.25,
       "shake": 0.95
+    },
+    "balloon": {
+      "_note": "v9s.x 氢气球：整只河豚只用 Box 拼（青灰背部 + 白肚皮 + 大眼睛 + 短刺），绳是细方盒串；纯表现层浮力物理。默认定在地钉旁地上（玩家自己去取）；待命绳头 = anchorPlotId 工位中心 + anchorOffset（相对偏移，不写世界坐标）",
+      "enabled": true,
+      "anchorPlotId": "hub",
+      "anchorOffset": {
+        "dx": -2.4,
+        "dz": -1.8
+      },
+      "anchorY": 0.16,
+      "heldByDefault": false,
+      "groundOffset": {
+        "dx": -0.8,
+        "dz": 0.55
+      },
+      "landTauSec": 0.5,
+      "color": "#7f95a1",
+      "bellyColor": "#f4f5ef",
+      "spikeColor": "#9aafb8",
+      "stringColor": "#f0e4c8",
+      "radius": 0.4,
+      "windCoupling": 0.32,
+      "windWobbleDeg": 9,
+      "tiltStiffness": 22,
+      "tiltDamping": 4.4,
+      "tiltMaxDeg": 20,
+      "tiltFromString": 0.45,
+      "yawWobbleDeg": 8.5,
+      "yawHz": 0.12,
+      "faceFollowSpeed": 0.32,
+      "faceTauSec": 0.3,
+      "idleTurnDeg": 55,
+      "idleTurnHz": 0.07,
+      "bodyRadius": 0.3,
+      "heldOut": 0.45,
+      "stringSegments": 30,
+      "stringSag": 0.2,
+      "stringSway": 0.42,
+      "stringTailTauSec": 0.035,
+      "stringThickness": 0.05,
+      "stringLength": 2.05,
+      "buoyancy": 4.5,
+      "drag": 3.2,
+      "wander": 0.45,
+      "wanderHz": 0.23,
+      "windFollow": 0.55,
+      "anchorTauSec": 0.22,
+      "maxSpeed": 8,
+      "minY": 0.38,
+      "pickupRise": 0.42
+    },
+    "quantumRipple": {
+      "_note": "v9s.x 量子破碎：闪现落点向外推进的空间涟漪（非实体、不碰撞不投影）。场景里没有球：只有地面上一圈极淡的折射环（波面与地的交线）当推进提示，真正看到的是波峰扫过的物体被拧 —— 角色/陪练/地块/草/可破坏物/气球全接。preset 选 subtle 或 bold，整组力度一次切。",
+      "enabled": true,
+      "preset": "subtle",
+      "pool": 3,
+      "startRadius": 0.22,
+      "speed": 7,
+      "maxRadius": 3.4,
+      "life": 0.95,
+      "peakWidth": 0.5,
+      "amplitude": 0.05,
+      "chaos": 0.3,
+      "color": "#bfe6ff",
+      "ringOpacity": 0.2,
+      "centerY": 0.95,
+      "falloff": 1.6
     },
     "grass": {
       "enabled": true,

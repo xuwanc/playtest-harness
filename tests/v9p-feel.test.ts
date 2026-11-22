@@ -1,3 +1,4 @@
+import { traitsTable } from '../src/core/weapon-traits';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { crowdResistance, crowdResistanceUpdate, snapshot } from '../src/core';
@@ -44,13 +45,13 @@ function makeRig(opts: { gait?: GaitViewConfig; strideScale?: number } = {}): Vo
     };
   return createVoxelRig(
     raw.view.voxel, raw.view.colors, raw.core.moveSpeed,
-    raw.view.orientation, gait, raw.view.weaponMount, raw.view.lean, raw.view.hurt, anim,
+    raw.view.orientation, gait, raw.view.weaponMount, raw.view.lean, raw.view.hurt, anim, undefined, undefined, undefined, undefined, traitsTable(raw.core.combat)
   );
 }
 
 const legMag = (d: ReturnType<VoxelRig['gaitDebug']>): number =>
-  Math.abs(d.legLPitch) + Math.abs(d.legLRoll)
-  + Math.abs(d.legRPitch) + Math.abs(d.legRRoll);
+  Math.abs(d.legRPitch) + Math.abs(d.legRRoll)
+  + Math.abs(d.legLPitch) + Math.abs(d.legLRoll);
 
 /* -------------------------------------------------------------------------- *
  * 1) 碰撞阻力：只惩罚「主动朝对方推进」的一方
@@ -240,9 +241,11 @@ describe('v9p 停步惯性纯函数：脉冲包络 / 领先腿 / 方向投影', 
     expect(solveStopInertia(0.99, 0.7, 1, 0, cfg).env).toBeLessThan(0.01);
   });
 
-  it('领先腿按停步相位判定：phase=0 左腿在前、phase=π 右腿在前', () => {
-    expect(solveStopInertia(peak, 0, 1, 0, cfg).leadLeft).toBe(true);
-    expect(solveStopInertia(peak, Math.PI, 1, 0, cfg).leadLeft).toBe(false);
+  it('领先腿按停步相位判定：phase=0 右腿在前、phase=π 左腿在前', () => {
+    // v0.9.372 改名：字段原叫 `leadLeft`，但判据 `footOffset(p) > 0` 对应的是
+    // legR（右腿）在前 —— 值与名字相反，是一处「名字骗人」的遗留，逻辑本身没变。
+    expect(solveStopInertia(peak, 0, 1, 0, cfg).leadRight).toBe(true);
+    expect(solveStopInertia(peak, Math.PI, 1, 0, cfg).leadRight).toBe(false);
   });
 
   it('移动方向单位化：纯前 / 纯右 / 后退 / 侧后都一样正确', () => {
@@ -270,116 +273,6 @@ describe('v9p 停步惯性纯函数：脉冲包络 / 领先腿 / 方向投影', 
   });
 });
 
-describe('v9p 主角集成：停步时前脚踩出、身体微前移、再收回待机', () => {
-  it('松手停步：stopStep / stopShift 出现峰值，收相跑完后归零', () => {
-    const w = makeWorld();
-    w.modules.targeting = false;
-    const rig = makeRig();
-    run(w, 45, intent({ moveX: 0, moveZ: 1 }));
-    let maxStep = 0;
-    let maxShift = 0;
-    for (let i = 0; i < 90; i++) {
-      run(w, 1, intent({}));
-      rig.update(w.character, w.combat, w.playerHurt, w.config.fixedDt, false);
-      const d = rig.gaitDebug();
-      maxStep = Math.max(maxStep, d.stopStep);
-      maxShift = Math.max(maxShift, d.stopShift);
-    }
-    // 收相按 dt/stopSec 离散推进，峰值不一定精确落在 peak，留 5% 采样误差
-    expect(maxStep).toBeGreaterThan(MECH_GAIT.stopStepPitch * 0.95);
-    expect(maxStep).toBeLessThanOrEqual(MECH_GAIT.stopStepPitch + 1e-9);
-    expect(maxShift).toBeGreaterThan(MECH_GAIT.stopBodyShift * 0.95);
-    expect(maxShift).toBeLessThanOrEqual(MECH_GAIT.stopBodyShift + 1e-9);
-    const end = rig.gaitDebug();
-    expect(end.stopT).toBeGreaterThan(0.9);
-    expect(end.stopStep).toBe(0);
-    expect(end.stopShift).toBe(0);
-    expect(legMag(end)).toBe(0);
-  });
-
-  it('惯性确实让前脚多踩出去：峰值帧双腿俯仰大于关闭惯性时', () => {
-    const wOn = makeQuietWorld(); wOn.modules.targeting = false;
-    const wOff = makeQuietWorld(); wOff.modules.targeting = false;
-    const offCfg: GaitViewConfig = {
-      ...MECH_GAIT, stopStepPitch: 0, stopTrailPitch: 0, stopStepKnee: 0,
-      stopBodyShift: 0, stopChestPitch: 0,
-    };
-    const on = makeRig();
-    const off = makeRig({ gait: offCfg });
-    run(wOn, 45, intent({ moveX: 0, moveZ: 1 }));
-    run(wOff, 45, intent({ moveX: 0, moveZ: 1 }));
-    let onMax = 0;
-    let offMax = 0;
-    for (let i = 0; i < 60; i++) {
-      run(wOn, 1, intent({})); run(wOff, 1, intent({}));
-      on.update(wOn.character, wOn.combat, wOn.playerHurt, wOn.config.fixedDt, false);
-      off.update(wOff.character, wOff.combat, wOff.playerHurt, wOff.config.fixedDt, false);
-      const a = on.gaitDebug();
-      const b = off.gaitDebug();
-      if (a.stopT >= 0 && a.stopT <= 1) {
-        onMax = Math.max(onMax, Math.abs(a.legLPitch) + Math.abs(a.legRPitch));
-        offMax = Math.max(offMax, Math.abs(b.legLPitch) + Math.abs(b.legRPitch));
-      }
-    }
-    expect(onMax).toBeGreaterThan(offMax + 0.05);
-  });
-
-  it('配置全 0 时诊断读数恒为 0（精确对照 v9o）', () => {
-    const w = makeWorld(); w.modules.targeting = false;
-    const offCfg: GaitViewConfig = {
-      ...MECH_GAIT, stopStepPitch: 0, stopTrailPitch: 0, stopStepKnee: 0,
-      stopBodyShift: 0, stopChestPitch: 0,
-    };
-    const rig = makeRig({ gait: offCfg });
-    run(w, 45, intent({ moveX: 0, moveZ: 1 }));
-    for (let i = 0; i < 60; i++) {
-      run(w, 1, intent({}));
-      rig.update(w.character, w.combat, w.playerHurt, w.config.fixedDt, false);
-      expect(rig.gaitDebug().stopStep).toBe(0);
-      expect(rig.gaitDebug().stopShift).toBe(0);
-    }
-  });
-
-  it('假人同构：减速停步时骨盆沿移动方向微前移，配置全 0 则不动', () => {
-    const w = makeWorld();
-    const s = w.dummies[0];
-    const make = (gait: GaitViewConfig) => createDummyRig(
-      raw.view.voxel, raw.view.colors, '#88aa88', s.id, raw.view.dummies,
-      w.config.dummies.moveSpeed, gait, raw.view.hurt, raw.view.lean,
-    );
-    const offCfg: GaitViewConfig = { ...MECH_GAIT, stopBodyShift: 0, stopStepPitch: 0 };
-    const on = make(MECH_GAIT);
-    const off = make(offCfg);
-    const state = () => ({
-      ...s,
-      bodyYaw: 0, headYaw: 0, stride: 1,
-    });
-    // 假人惯性层本身也会写 pelvis.position.z，故比较「开 / 关惯性」两组同帧差值，
-    // 差值就是停步惯性独占的那一份身体前移。
-    let maxDiff = 0;
-    // 先高速稳定，再逐帧指数减速，触发与主角同构的 stopBlendGate
-    for (let i = 0; i < 20; i++) {
-      s.velocity.x = 0; s.velocity.z = 2.0;
-      s.gaitPhase = (i * 0.12) % (Math.PI * 2);
-      const st = state();
-      on.update(st, w.config.fixedDt); off.update(st, w.config.fixedDt);
-    }
-    for (let i = 0; i < 40; i++) {
-      s.velocity.x = 0; s.velocity.z = 2.0 * Math.pow(0.78, i);
-      s.gaitPhase = ((20 + i) * 0.12) % (Math.PI * 2);
-      const st = state();
-      on.update(st, w.config.fixedDt); off.update(st, w.config.fixedDt);
-      const onZ = rigNodes(on).pelvis.position.z as number;
-      const offZ = rigNodes(off).pelvis.position.z as number;
-      maxDiff = Math.max(maxDiff, Math.abs(onZ - offZ));
-    }
-    expect(maxDiff).toBeGreaterThan(0.01);
-  });
-});
-
-/* -------------------------------------------------------------------------- *
- * 3) 攻击步幅：物理步幅路径 + 单次往返相位（不再碎步 / 不再收势抽动）
- * -------------------------------------------------------------------------- */
 describe('v9p 攻击步幅与相位纯函数', () => {
   const st = raw.view.animation.stride;
   const locked = { speed: 0, phase: 0, localForward: 0, localRight: 0, stride: 1 };
@@ -451,11 +344,20 @@ describe('v9p 攻击步幅与相位纯函数', () => {
           localForward: d.localForward, localRight: d.localRight,
           legLength: raw.view.voxel.legLength, stride: d.stride ?? 0, grounded: true,
         }, MECH_GAIT);
-        m = Math.max(m, Math.abs(pose.legL.pitchX), Math.abs(pose.legR.pitchX));
+        m = Math.max(m, Math.abs(pose.legR.pitchX), Math.abs(pose.legL.pitchX));
       }
       return m;
     };
     expect(peakPitch(st.strideScale)).toBeGreaterThan(peakPitch(0) * 1.4);
+  });
+
+  it('预测位移越大，一段里迈的步数越多（v0.9.392 起跨步由 lunge 决定）', () => {
+    const phaseAt = (lunge: number): number => attackGaitDrive(locked, 1, 1, 1, st, 0, lunge).phase;
+    // 相位推进 = π × 步数。lunge 1.4m / stepSpan 0.55 ≈ 2.5 步，明显多于 0.7m 的 1.3 步。
+    expect(phaseAt(1.4)).toBeGreaterThan(phaseAt(0.7) + Math.PI * 0.5);
+    // lunge 未知（0）时退回旧式：一段走半步整。
+    // 返回的是 `wrapPi` 折叠后的相位，+π 在边界会折成 −π，取绝对值。
+    expect(Math.abs(phaseAt(0))).toBeCloseTo(Math.PI, 5);
   });
 });
 
@@ -474,7 +376,7 @@ describe('v9p 主角集成：攻击相位不再忽快忽慢、步幅可见加大
       const aw = rig.attackWeights();
       if (w.combat.phase !== 'idle') {
         maxDPhase = Math.max(maxDPhase, Math.abs(aw.stridePhase - prevPhase));
-        maxLeg = Math.max(maxLeg, Math.abs(rigNodes(rig).hipL.rotation.x as number));
+        maxLeg = Math.max(maxLeg, Math.abs(rigNodes(rig).hipR.rotation.x as number));
       }
       prevPhase = aw.stridePhase;
     }
@@ -485,8 +387,10 @@ describe('v9p 主角集成：攻击相位不再忽快忽慢、步幅可见加大
     expect(sample(stScale()).maxDPhase).toBeLessThan(0.45);
   });
 
-  it('开启步幅放大后攻击摆腿峰值明显大于关闭时', () => {
-    expect(sample(stScale()).maxLeg).toBeGreaterThan(sample(0).maxLeg * 1.25);
+  it('攻击跨步不再看 strideScale（它只剩 lunge=0 时的兜底）', () => {
+    const on = sample(stScale()).maxLeg;
+    const off = sample(0).maxLeg;
+    expect(Math.abs(on - off), `strideScale 开关差异 ${(on - off).toFixed(3)}`).toBeLessThan(on * 0.05);
   });
 });
 

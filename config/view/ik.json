@@ -1,0 +1,54 @@
+{
+  "lean": {
+    "accelGain": 0.02,
+    "sideAccelGain": 0.05,
+    "maxForwardDeg": 13,
+    "maxSideDeg": 11,
+    "maxBackDeg": 6,
+    "smoothing": 8,
+    "pelvisTiltGain": 0.35,
+    "headRollFollow": 0.7,
+    "sideCohesionSmoothing": 2.9,
+    "sideCohesionMax": 0.5,
+    "pelvisShift": 0.018,
+    "pelvisPivot": 0.4,
+    "pelvisPivotRoll": 1.0,
+    "leanLegGain": 0.45,
+    "moveCrouchM": 0.045,
+    "moveCrouchDeadzone": 0.2,
+    "moveCrouchRefSpeed": 1.2,
+    "crouchSmoothing": 8,
+    "speedPitchDeg": 9,
+    "speedPitchDeadzone": 0.22,
+    "speedPitchRef": 1.75,
+    "speedPitchBackScale": 0.5,
+    "speedSideScale": 1
+  },
+  "ik": {
+    "enabled": true,
+    "positionLock": true,
+    "weight": 1,
+    "attackScale": 0.65,
+    "maxCorrectionDeg": 70,
+    "pelvisDropM": 0.05,
+    "footSwing": {
+      "enabled": true,
+      "lowDeg": 8,
+      "fullDeg": 28,
+      "highDeg": 65,
+      "maxDeg": 105,
+      "minSpeed": 0.35,
+      "decel": 14,
+      "maxCorrectionM": 0.18,
+      "maxTargetStepM": 0.04,
+      "stepOutM": 0.05,
+      "stepOutSec": 0.22,
+      "stepOutLiftM": 0.07,
+      "stepOutReachM": 0.2
+    },
+    "handFloor": {
+      "enabled": true,
+      "marginM": 0.012
+    }
+  }
+}

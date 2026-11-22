@@ -1,3 +1,4 @@
+import { traitsTable } from '../src/core/weapon-traits';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
@@ -32,7 +33,7 @@ function playerRig(ik: IKViewConfig = IK_ON) {
   const rig = createVoxelRig(
     raw.view.voxel, raw.view.colors, w.config.moveSpeed,
     raw.view.orientation, raw.view.gait, raw.view.weaponMount, raw.view.lean, raw.view.hurt,
-    raw.view.animation, ik,
+    raw.view.animation, ik, undefined, undefined, undefined, traitsTable(raw.core.combat)
   );
   return { rig, w };
 }
@@ -221,13 +222,17 @@ describe('v9s.66 偏航分账：胸真的会跟着下盘转', () => {
     for (let i = 0; i < 20; i++) {
       run(w, 1, go);
       rig.update(w.character, w.combat, w.playerHurt, w.config.fixedDt, false);
-      const chain = spineChain(rig);
+      // v0.9.369：改读**世界矩阵**。旧写法把各段 `rotation.y` 相加，等于默认
+      // 「每段都绕世界 Y 转」—— 父链一旦有侧倾 / 俯仰就不成立，而且 v0.9.365 之后
+      // `lower` 不再是头部的祖先（头不继承下盘），加进来是纯误差。
+      rig.group.updateMatrixWorld(true);
       const head = rig.group.getObjectByName('headPivot')!;
-      const torso = chain.reduce((a, n) => a + n.rotation.y, 0);
-      const world = w.character.bodyYaw + torso + head.rotation.y;
-      let d = world - w.character.headYaw;
+      const e = head.matrixWorld.elements;
+      const world = Math.atan2(e[8], e[10]);
+      // `rig.group` 不承担 bodyYaw（线上由 `playerRoot` 承担），所以世界角是相对的
+      let d = world - (w.character.headYaw - w.character.bodyYaw);
       d = Math.atan2(Math.sin(d), Math.cos(d));
-      expect(Math.abs(d)).toBeLessThan(1e-6);
+      expect(Math.abs(d)).toBeLessThan(0.08);
     }
     rig.dispose();
   });
@@ -241,7 +246,11 @@ describe('v9s.66 脚踝节点', () => {
       const knee = hip.getObjectByName(`knee${side}`)!;
       const ankle = hip.getObjectByName(`ankle${side}`);
       expect(ankle, `缺少踝节点 ankle${side}`).toBeTruthy();
-      expect(ankle!.parent).toBe(knee);
+      // v9s.95：knee 与踝之间插了骨长节点（legBoneL/R，只做 scale.y），
+      // 所以踝不再是 knee 的直接子节点 —— 断言改成「沿父链上溯能到 knee」。
+      const ancestors: string[] = [];
+      for (let p: any = ankle!.parent; p && ancestors.length < 6; p = p.parent) ancestors.push(p.name);
+      expect(ancestors).toContain(`knee${side}`);
       const tip = hip.getObjectByName(`footTip${side}`)!;
       expect(tip.parent).toBe(ankle);
       expect(tip.position.length()).toBeCloseTo(0, 9);
@@ -251,9 +260,9 @@ describe('v9s.66 脚踝节点', () => {
 
   it('squash & stretch 拉长小腿时，踝点跟着走、tip 不再二次偏移', () => {
     const { rig } = playerRig();
-    const hip = rig.group.getObjectByName('hipL')!;
-    const ankle = hip.getObjectByName('ankleL')!;
-    const tip = hip.getObjectByName('footTipL')!;
+    const hip = rig.group.getObjectByName('hipR')!;
+    const ankle = hip.getObjectByName('ankleR')!;
+    const tip = hip.getObjectByName('footTipR')!;
     // 中性伸展：踝点在 -legLen/2
     expect(ankle.position.y).toBeCloseTo(-raw.view.voxel.legLength / 2, 6);
     expect(tip.position.y).toBe(0);
