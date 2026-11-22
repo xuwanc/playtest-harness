@@ -70,7 +70,7 @@
 
 ## 更早
 
-最近 5 刀之前的记录按日期列在 [`journal/`](../journal/)（共 324 篇）；迁移前的旧摘要冻结在 [`ARCHIVE.md`](ARCHIVE.md)。
+最近 5 刀之前的记录按日期列在 [`journal/`](../journal/)（共 325 篇）；迁移前的旧摘要冻结在 [`ARCHIVE.md`](ARCHIVE.md)。
 
 ---
 
