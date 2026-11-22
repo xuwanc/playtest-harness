@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { crowdResistance, crowdResistanceUpdate, snapshot } from '../src/core';
 import { solveGait, solveStopInertia } from '../src/presentation/gait';
-import { attackGaitDrive } from '../src/presentation/program-anim';
+import { attackGaitDrive, attackStepCount } from '../src/presentation/program-anim';
 import { createVoxelRig } from '../src/presentation/voxel-rig';
 import { createDummyRig } from '../src/presentation/dummy-rig';
 import type { VoxelRig } from '../src/presentation/voxel-rig';
@@ -352,12 +352,15 @@ describe('v9p 攻击步幅与相位纯函数', () => {
   });
 
   it('预测位移越大，一段里迈的步数越多（v0.9.392 起跨步由 lunge 决定）', () => {
-    const phaseAt = (lunge: number): number => attackGaitDrive(locked, 1, 1, 1, st, 0, lunge).phase;
-    // 相位推进 = π × 步数。lunge 1.4m / stepSpan 0.55 ≈ 2.5 步，明显多于 0.7m 的 1.3 步。
-    expect(phaseAt(1.4)).toBeGreaterThan(phaseAt(0.7) + Math.PI * 0.5);
-    // lunge 未知（0）时退回旧式：一段走半步整。
-    // 返回的是 `wrapPi` 折叠后的相位，+π 在边界会折成 −π，取绝对值。
-    expect(Math.abs(phaseAt(0))).toBeCloseTo(Math.PI, 5);
+    // v0.9.400：改直接读步数。原来用 `attackGaitDrive(...).phase` 间接判断，
+    // 但相位是 `wrapPi` 折叠过的 —— 1 步（π）与 3 步（3π）折完是同一个值，
+    // 「步数越多」根本测不出来（步数奇数化之后这条立刻红）。
+    expect(attackStepCount(1.4, st)).toBeGreaterThan(attackStepCount(0.7, st));
+    // lunge 未知（0）退回下限 1 步；段内允许偶数步（0.9m → 2 步），只要求 ≥1。
+    expect(attackStepCount(0, st)).toBe(1);
+    for (const l of [0, 0.3, 0.7, 0.9, 1.4, 2.2]) {
+      expect(attackStepCount(l, st)).toBeGreaterThanOrEqual(1);
+    }
   });
 });
 
@@ -375,7 +378,10 @@ describe('v9p 主角集成：攻击相位不再忽快忽慢、步幅可见加大
       rig.update(w.character, w.combat, w.playerHurt, w.config.fixedDt, false, w.time);
       const aw = rig.attackWeights();
       if (w.combat.phase !== 'idle') {
-        maxDPhase = Math.max(maxDPhase, Math.abs(aw.stridePhase - prevPhase));
+        // 相位是 2π 周期的：跨过 ±π 边界时直接相减会得到 ≈2π 的假跳变。
+        // 这里取最短角差 —— 量的是「这一帧腿实际转了多少」，不是数值差。
+        const raw = Math.abs(aw.stridePhase - prevPhase);
+        maxDPhase = Math.max(maxDPhase, Math.min(raw, Math.PI * 2 - raw));
         maxLeg = Math.max(maxLeg, Math.abs(rigNodes(rig).hipR.rotation.x as number));
       }
       prevPhase = aw.stridePhase;

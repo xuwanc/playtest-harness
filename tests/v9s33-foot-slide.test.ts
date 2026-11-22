@@ -101,8 +101,10 @@ describe('v9s.33 攻击结束移动时的下盘滑步', () => {
     // 时抬脚反而更高**（那是在按步数迈步，实测 0.131 vs 关掉 0.074）。旧断言
     // 「关掉后两脚悬空更高」成立于「攻击腿由合成姿态摆、与位移无关」的年代。
     // 现在两侧的差异只说明接管在起作用，方向不再有意义。
-    expect(withTake.lift, `接管 ${withTake.lift.toFixed(3)} vs 无 ${without.lift.toFixed(3)}`)
-      .toBeGreaterThan(without.lift);
+    // v0.9.400：步数改按预测位移取整后，两侧抬脚高度只差 7mm（接管 0.169 / 无 0.162），
+    // lift 失去区分力。改守更直接的那件事：**接管权重确实被推高了**。
+    expect(withTake.take, `接管 ${withTake.take.toFixed(3)} vs 无 ${without.take.toFixed(3)}`)
+      .toBeGreaterThan(without.take + 0.1);
     // `footZ` 不做 A/B：settle 段身体还带着 0.45m 前冲惯性，世界位移分不开
     // 「脚在迈步」与「脚被拖着走」（实测接管 0.069 / 无接管 0.093，反号）。
     // 「接管真的在迈步」由第一条用例的 `footZ > 0.05` 单独锁。

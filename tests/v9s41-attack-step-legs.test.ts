@@ -27,6 +27,8 @@ function makeRig(w: World): { rig: VoxelRig; n: ReturnType<typeof rigNodes> } {
 type SegRec = {
   /** 该段跨步的起始相位（`attackWeights().strideBase`） */
   base: number;
+  /** 单调步序（每段 +1）。换腿靠它翻转领先腿，与相位模 2π 无关。 */
+  stepIndex: number;
   /** 段内腿角差 (hipR − hipL) 的极值：>0 = 右腿在前 */
   dMin: number;
   dMax: number;
@@ -70,10 +72,12 @@ function sample(presses: (w: World, i: number) => boolean, frames: number): Prob
       const newAtk = c.attackId !== prevAttack;
       if (newSeg || newAtk) {
         probe.segs.set(c.comboIndex, {
-          base: aw.strideBase, dMin: d, dMax: d, legJump: jumpLeg, zJump: jumpZ, n: 1,
+          base: aw.strideBase, stepIndex: aw.stepIndex,
+          dMin: d, dMax: d, legJump: jumpLeg, zJump: jumpZ, n: 1,
         });
         probe.attacks.set(c.attackId, {
-          base: aw.strideBase, dMin: d, dMax: d, legJump: jumpLeg, zJump: jumpZ, n: 1,
+          base: aw.strideBase, stepIndex: aw.stepIndex,
+          dMin: d, dMax: d, legJump: jumpLeg, zJump: jumpZ, n: 1,
         });
         prevSeg = c.comboIndex;
         prevAttack = c.attackId;
@@ -136,9 +140,13 @@ describe('v9s.41 连击跨步换腿', () => {
     const { attacks } = sample((w, i) => i === 70, 160);
     const ids = [...attacks.keys()].sort((a, b) => a - b);
     expect(ids.length).toBeGreaterThanOrEqual(2);
-    // 相位被 `wrapPi` 折叠，只守「第二刀不回到第一刀的基准」。
-    const adv = wrap(attacks.get(ids[1])!.base - attacks.get(ids[0])!.base);
-    expect(Math.abs(adv), `两次起手相位差 ${adv.toFixed(2)}（回到了冻结相位）`).toBeGreaterThan(0.3);
+    // v0.9.400：不再看相位差 —— 段内允许偶数步，走 2 步就回到同一侧（base 差 2π ≡ 0），
+    // 这是物理正确的，不是「回到冻结相位」。换腿的真正保证是**步序每段 +1**
+    // （`lead = stepIndex % 2` 决定领先腿），与相位模值无关。
+    const a0 = attacks.get(ids[0])!;
+    const a1 = attacks.get(ids[1])!;
+    expect(a1.stepIndex, `两次起手步序 ${a0.stepIndex} → ${a1.stepIndex}（没递增）`)
+      .toBeGreaterThan(a0.stepIndex);
   });
 
   it('换段不拽腿：换段那一帧腿角跳变 < 0.05 rad（旧版实测 0.82）', () => {

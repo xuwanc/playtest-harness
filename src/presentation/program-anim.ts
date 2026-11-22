@@ -87,6 +87,28 @@ export type GaitDriveState = {
  * 全部量都按 blend 与真实输入线性插值，进出攻击连续；全部由 Core 量派生，
  * 无本地时间、无随机，暂停 / 时间缩放下仍同步且确定。
  */
+/**
+ * 一段攻击跨几步（整数，按预测位移四舍五入）。
+ *
+ * **取整是唯一的硬要求**：相位推进量是 `π × 步数`，非整数会让段末落在「两腿之间」，
+ * 下一段从那个非整半圈的相位起手，第一步既不是左也不是右（smoke 实测 d23 只有 0.21π）。
+ *
+ * **不强制奇数**。换腿的语义是「每段第一步与上段最后一步不同」——
+ * 段 1 左在前结束（φ=π），段 2 从 π 起手，它的第一步推进到 2π（右在前）＝ 换腿；
+ * 段 2 若走 2 步，中途经右、段末回到左（3π ≡ π），这是正常的连续跨步，不是 bug。
+ * 强制奇数会让 0.9m 那段多迈一步（2→3），段末变成右在前，与用户给的口径不符。
+ */
+export function attackStepCount(
+  lunge: number, cfg: Pick<AttackStrideViewConfig, 'stepSpanM' | 'cycles' | 'maxSteps'>,
+): number {
+  const span = Math.max(0.2, cfg.stepSpanM ?? 0.45);
+  const minCycles = Math.max(1, Math.round(cfg.cycles));
+  const maxCycles = Math.max(minCycles, Math.round(cfg.maxSteps ?? 3));
+  const lungeM = Math.max(0, lunge);
+  if (lungeM <= 1e-6) return minCycles;
+  return Math.min(maxCycles, Math.max(minCycles, Math.round(lungeM / span)));
+}
+
 export function attackGaitDrive(
   real: GaitDrive,
   progress: number,
@@ -120,16 +142,10 @@ export function attackGaitDrive(
   // lunge 未知（0）时退回旧式，观感不变。
   const realStride = Math.max(0, real.stride ?? 0);
   const span = Math.max(0.2, cfg.stepSpanM ?? 0.45);
-  const minCycles = Math.max(1, Math.round(cfg.cycles));
-  const maxCycles = Math.max(minCycles, Math.round(cfg.maxSteps ?? 3));
   const lungeM = Math.max(0, lunge);
-  // v0.9.399 试过把步数取整（1.27 步 → 1 步），撤回：取整只在「步数 ≤ 2」时贴合直觉，
-  // 一旦 lunge 到 1.4m（3 步），相邻两段推进量是 π 与 3π —— 模 2π 后同侧，
-  // **反而不换腿**（v9s41 断言直接红：起手相位 −π）。步数 ∝ 位移 与 每段换腿
-  // 在「偶数步」上不可兼得，是设计冲突，不是取整能修的（见 known-limits）。
-  const cycles = lungeM > 1e-6
-    ? Math.min(maxCycles, Math.max(minCycles, lungeM / span))
-    : minCycles;
+  // v0.9.400：步数取整 + 偶数步由「下一段基准 +π」补换腿（见 attackStepCount /
+  // assembleGaitDrive）。段内走 2 步 = 整圈、回到同侧是允许的，只要下一段从对侧起。
+  const cycles = attackStepCount(lunge, cfg);
   const stride = lungeM > 1e-6
     ? 2 * span
     : Math.max(0, cfg.strideScale ?? 0) * realStride;

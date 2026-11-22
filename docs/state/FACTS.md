@@ -8,7 +8,7 @@
 
 | 事实 | 真值 | 采集方式（脚本自动，不手填） |
 |---|---|---|
-| 当前版本 | `0.9.399` | `package.json` 的 `version`，发布闸门领号时改 |
+| 当前版本 | `0.9.400` | `package.json` 的 `version`，发布闸门领号时改 |
 | 单元测试 | **3813 例 / 331 文件** | `npx vitest list --json`（只枚举、不执行） |
 | smoke 自检 | **85 项** | `tools/smoke.py` 里 `check(` 调用数 |
 | Core 顶层文件 | 48 个 | `src/core/*.ts` 计数（不含子目录） |

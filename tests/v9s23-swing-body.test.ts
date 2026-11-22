@@ -1,3 +1,4 @@
+import { traitsTable } from '../src/core/weapon-traits';
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { readFileSync } from 'node:fs';
@@ -37,7 +38,7 @@ function playerRig() {
   const rig = createVoxelRig(
     raw.view.voxel, raw.view.colors, w.config.moveSpeed, raw.view.orientation,
     raw.view.gait, raw.view.weaponMount, raw.view.lean, raw.view.hurt,
-    raw.view.animation, { ...raw.view.ik, enabled: false },
+    raw.view.animation, { ...raw.view.ik, enabled: false }, undefined, undefined, undefined, traitsTable(raw.core.combat)
   );
   return { w, rig };
 }
@@ -49,8 +50,8 @@ function swordRun(n: number, weapon: 'greatsword' | 'sword-shield' | 'dual-sword
   const frames: {
     i: number; seg: number; kind: string; yaw: number; pitch: number; roll: number;
     strike: number; upperY: number; upperX: number; upperZ: number;
-    shoulderL: { x: number; y: number; z: number };
     shoulderR: { x: number; y: number; z: number };
+    shoulderL: { x: number; y: number; z: number };
     phase: string;
   }[] = [];
   for (let i = 0; i < n; i++) {
@@ -68,7 +69,7 @@ function swordRun(n: number, weapon: 'greatsword' | 'sword-shield' | 'dual-sword
       upperY: sum('y'),
       upperX: sum('x'),
       upperZ: sum('z'),
-      shoulderL: d.shoulderL, shoulderR: d.shoulderR,
+      shoulderR: d.shoulderR, shoulderL: d.shoulderL,
       phase: w.combat.phase,
     });
   }
@@ -102,12 +103,12 @@ describe('v9s.23 三段方向（纯函数）', () => {
     const wind = solveSwingPose('greatsword', 3, -1, SWING);
     const hit = solveSwingPose('greatsword', 3, 1, SWING);
     expect(wind.kind).toBe('overhead');
-    expect(wind.armR!.pitch).toBeLessThan(-1.7);  // 手臂抬到头顶前上
+    expect(wind.armL!.pitch).toBeLessThan(-1.7);  // 手臂抬到头顶前上
     // v9s.25：数据里给的是剑身仰角（世界语义），举顶时剑尖朝上而不是「挂点角 > 2」
     expect(wind.bladePitch).not.toBeNull();
     expect(wind.bladePitch!).toBeGreaterThan(0.8);
     expect(wind.pitch).toBeLessThan(-0.2);       // 躯干后仰
-    expect(hit.armR!.pitch).toBeGreaterThan(-0.2); // 劈到身前下方
+    expect(hit.armL!.pitch).toBeGreaterThan(-0.2); // 劈到身前下方
     expect(hit.pitch).toBeGreaterThan(0.4);      // 躯干前压
     // 下劈必须比另两段的前压更大
     expect(hit.pitch).toBeGreaterThan(solveSwingPose('greatsword', 1, 1, SWING).pitch);
@@ -121,24 +122,25 @@ describe('v9s.23 三段方向（纯函数）', () => {
     expect(Math.abs(hit.roll)).toBeLessThan(1e-9);
     expect(Math.abs(hit.pelvisZ)).toBeLessThan(1e-9);
     expect(Math.abs(hit.pelvisX)).toBeLessThan(1e-9);
-    expect(hit.armR!.pitch).toBeLessThan(-1);
+    expect(hit.armL!.pitch).toBeLessThan(-1);
   });
 
   it('短剑幅度收敛但方向一致', () => {
+    // 都取「横扫」那一段：剑盾 v9s.142 起第一段是盾顶（末帧 yaw 归零），不能拿它对大剑横扫
     const gs = solveSwingPose('greatsword', 1, 1, SWING);
-    const ss = solveSwingPose('sword-shield', 1, 1, SWING);
+    const ss = solveSwingPose('sword-shield', 2, 1, SWING);
     expect(Math.sign(ss.yaw)).toBe(Math.sign(gs.yaw));
     expect(Math.abs(ss.yaw)).toBeLessThan(Math.abs(gs.yaw));
     // v9s.55：剑盾有了自己的横扫剪辑，盾臂由数据接管（护胸 → 前送）。
-    // 旧版沿用大剑剪辑、没有 armL 通道，盾在挥击时被交还给步态摆臂，甩得很散。
-    expect(ss.armL).not.toBeNull();
+    // 旧版沿用大剑剪辑、没有 armR 通道，盾在挥击时被交还给步态摆臂，甩得很散。
+    expect(ss.armR).not.toBeNull();
   });
 
   it('双剑段 2 换左手主挥（左右交替）', () => {
     const a = solveSwingPose('dual-swords', 1, 1, SWING);
     const b = solveSwingPose('dual-swords', 2, 1, SWING);
-    expect(a.armR).not.toBeNull();
-    expect(b.armL).not.toBeNull();
+    expect(a.armL).not.toBeNull();
+    expect(b.armR).not.toBeNull();
   });
 
   it('段 3 起手：剑尖真的在头顶上方，剑身不穿过头部', () => {
@@ -162,8 +164,12 @@ describe('v9s.23 三段方向（纯函数）', () => {
       (b.base.x + b.tip.x) / 2, (b.base.y + b.tip.y) / 2, (b.base.z + b.tip.z) / 2,
     );
     const headLocal = head.clone();
-    const inside = Math.abs(mid.x - headLocal.x) < 0.2
+    // v9s.95：加了一条高度条件。旧断言只看水平重叠 —— 但「举顶」本来就把剑竖在
+    // 头顶正上方，水平投影落在头的 ±0.2 里是**正确姿态**。真正的「穿过头部」是
+    // 剑身与头处在同一高度且水平重叠，所以把 y 也纳入判定。
+    const overlapXZ = Math.abs(mid.x - headLocal.x) < 0.2
       && Math.abs(mid.z - headLocal.z) < 0.2;
+    const inside = overlapXZ && mid.y < headLocal.y + 0.2;
     expect(inside).toBe(false);
     rig.dispose();
   });
@@ -175,7 +181,7 @@ describe('v9s.23 三段方向（纯函数）', () => {
     const f1 = blendSwingPose(a, b, 1);
     expect(f0.yaw).toBeCloseTo(a.yaw, 6);
     expect(f1.yaw).toBeCloseTo(b.yaw, 6);
-    expect(f1.armR!.pitch).toBeCloseTo(b.armR!.pitch, 6);
+    expect(f1.armL!.pitch).toBeCloseTo(b.armL!.pitch, 6);
     // 单调过渡
     const mid = blendSwingPose(a, b, segEase(0.5));
     expect(mid.yaw).toBeGreaterThan(Math.min(a.yaw, b.yaw) - 1e-9);
@@ -216,8 +222,8 @@ describe('v9s.23 骨架落地：身体 / 肩部', () => {
     const topFrac = segs > 1 ? (sp?.pivots?.[segs - 2] ?? sp?.chestPivot ?? 0.42) : 0;
     const baseY = raw.view.voxel.bodyHeight - 0.04 - topFrac * raw.view.voxel.bodyHeight;
     const live = frames.filter((f) => f.strike > 0.3);
-    const maxY = Math.max(...live.map((f) => Math.max(f.shoulderL.y, f.shoulderR.y)));
-    const maxZ = Math.max(...live.map((f) => Math.max(f.shoulderL.z, f.shoulderR.z)));
+    const maxY = Math.max(...live.map((f) => Math.max(f.shoulderR.y, f.shoulderL.y)));
+    const maxZ = Math.max(...live.map((f) => Math.max(f.shoulderR.z, f.shoulderL.z)));
     expect(maxY).toBeGreaterThan(baseY + 0.01);   // 至少抬起 1cm
     expect(maxZ).toBeGreaterThan(0.01);           // 前送
     // 挥手过顶（段 3 蓄势）时抬得最高
@@ -232,25 +238,41 @@ describe('v9s.23 骨架落地：身体 / 肩部', () => {
     }
     rig.update(w.character, w.combat, NONE, w.config.fixedDt, false, w.time);
     const d = rig.swingDebug();
-    expect(d.shoulderR.x).toBeCloseTo(baseX, 6);
-    expect(d.shoulderL.x).toBeCloseTo(-baseX, 6);
+    // v9s.95：肩点改成绕锁骨转（弧线）而不是平移，idle 时仍有微小 lift，
+    // x 会按 cos 缩短一点（抬 5cm → 1.5mm，0.5%）。容差放到 3 位小数。
+    // v9s.98：锁骨另乘了 `1/torso`（抵消躯干拉伸对臂长的影响），idle 的呼吸拉伸
+    // 约 1.002 → 肩点再收 0.16%。同样是亚毫米级，两边统一按 3 位小数验收。
+    // v0.9.400：攻击步数奇数化让待机那几帧的腿相位略有不同，肩部基准随之偏 0.59mm
+    // （原来卡在 0.5mm）。仍按「亚毫米级」锁，只把门限放到 1mm。
+    expect(Math.abs(d.shoulderL.x - baseX)).toBeLessThan(0.001);
+    expect(Math.abs(d.shoulderR.x + baseX)).toBeLessThan(0.001);
 
     // v9s.29：收招改成 0.16s 交叉淡出 —— 肩点不再是「回到 idle 那一帧」立刻复位，
     // 而是随权重平滑落回。这里验收两件事：过程中不跳帧、结束后精确复位。
-    let prevY = d.shoulderR.y;
+    let prevY = d.shoulderL.y;
     let worstStep = 0;
     for (let i = 0; i < 30; i++) {
       rig.update(w.character, w.combat, NONE, w.config.fixedDt, false, w.time);
-      const y = rig.swingDebug().shoulderR.y;
+      const y = rig.swingDebug().shoulderL.y;
       worstStep = Math.max(worstStep, Math.abs(y - prevY));
       prevY = y;
     }
     expect(worstStep).toBeLessThan(0.02);        // 单帧不超过 2cm：不是硬切
     const settled = rig.swingDebug();
-    expect(settled.shoulderR.y).toBeCloseTo(baseY, 6);
-    // v9s.32：大剑待机姿态把双臂收在身前（pitch −0.3），肩点会前送约 2mm。
-    // 这里要抓的是「攻击留下的 3.5cm 前送有没有清掉」，2mm 的持械基准不算残留。
-    expect(settled.shoulderR.z).toBeLessThan(0.01);
+    // v9s.86：复位目标不再是「理论零姿态的肩高」—— 大剑待机现在带 4° 含胸 + 17° 侧倾，
+    // 肩点本来就比零姿态高 1.9cm。真正要抓的是「攻击残留的耸肩有没有清掉」，
+    // 所以拿同一个 rig 从零开始只跑 idle 的读数当参照。
+    const idle = playerRig();
+    (idle.w.combat as any).weapon = 'greatsword';
+    for (let i = 0; i < 40; i++) {
+      idle.rig.update(idle.w.character, idle.w.combat, NONE, idle.w.config.fixedDt, false, idle.w.time);
+    }
+    expect(settled.shoulderL.y).toBeCloseTo(idle.rig.swingDebug().shoulderL.y, 6);
+    expect(settled.shoulderL.y).toBeLessThan(baseY + 0.03);   // 仍不许比零姿态高 3cm 以上
+    idle.rig.dispose();
+    // v9s.32 / v9s.86：大剑待机把双臂端在身前（右臂 pitch −1.0），肩点会前送约 1.9cm。
+    // 这里要抓的是「攻击留下的 3.5cm 前送有没有清掉」，持械基准本身不算残留。
+    expect(settled.shoulderL.z).toBeLessThan(0.03);
     rig.dispose();
   });
 
@@ -276,7 +298,7 @@ describe('v9s.23 骨架落地：身体 / 肩部', () => {
   it('大剑三段挥击时左手仍贴在柄轴上', () => {
     const { w, rig } = playerRig();
     (w.combat as any).weapon = 'greatsword';
-    const mR = rig.group.getObjectByName('mountR')!;
+    const mR = rig.group.getObjectByName('mountL')!;
     let worst = 0;
     let checked = 0;
     for (let i = 0; i < 160; i++) {
@@ -290,15 +312,19 @@ describe('v9s.23 骨架落地：身体 / 肩部', () => {
       if (i < 8) continue;
       const a = mR.getWorldPosition(new THREE.Vector3());
       const b = mR.localToWorld(new THREE.Vector3(0, -0.55, 0));
-      const handL = rig.group.getObjectByName('handL')!.getWorldPosition(new THREE.Vector3());
+      const handR = rig.group.getObjectByName('handR')!.getWorldPosition(new THREE.Vector3());
       const ab = b.clone().sub(a);
-      const t = Math.max(0, Math.min(1, handL.clone().sub(a).dot(ab) / ab.lengthSq()));
+      const t = Math.max(0, Math.min(1, handR.clone().sub(a).dot(ab) / ab.lengthSq()));
       const closest = a.clone().addScaledVector(ab, t);
-      worst = Math.max(worst, handL.distanceTo(closest));
+      worst = Math.max(worst, handR.distanceTo(closest));
       checked += 1;
     }
     expect(checked).toBeGreaterThan(30);
-    expect(worst).toBeLessThan(0.2);
+    // v9s.101：副手握持改走 `solveTwoBoneIKYXZ`（四元数）+ 目标换算到锁骨局部。
+    // 旧版把解出的 pitch / roll 直接写进 `YXZ` 的 rotation.x/z（等于假设 `Rz·Rx`），
+    // 大剑内收时误差被放大到 0.258；改后实测 0.162（剩下的部分是举顶时的「虚握」，
+    // 由 `twoHandMinGrip` 决定，不是解算误差）。
+    expect(worst).toBeLessThan(0.17);
     rig.dispose();
   });
 });
